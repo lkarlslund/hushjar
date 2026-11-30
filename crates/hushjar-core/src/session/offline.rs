@@ -470,18 +470,23 @@ impl Session {
         let c = &self.client;
         let id = &ch.id;
         let b = &ch.body;
+        // Add the authenticated user's server ID at send time so edits queued
+        // by older clients also satisfy Vaultwarden 1.37.5's cipher schema.
         match ch.action {
-            Action::Save if ch.before.is_null() => {
-                if field_str(b, "organizationId").is_some() {
+            Action::Save => {
+                let mut cipher = b.clone();
+                cipher["encryptedFor"] = json!(self.profile.user_id);
+                if !ch.before.is_null() {
+                    Ok(c.update_cipher(t, id, &cipher)?)
+                } else if field_str(&cipher, "organizationId").is_some() {
                     let ids: Vec<String> =
                         serde_json::from_value(ch.after["collectionIds"].clone())
                             .map_err(|_| ApiError::Decode)?;
-                    Ok(c.create_org_cipher(t, b, &ids)?)
+                    Ok(c.create_org_cipher(t, &cipher, &ids)?)
                 } else {
-                    Ok(c.create_cipher(t, b)?)
+                    Ok(c.create_cipher(t, &cipher)?)
                 }
             }
-            Action::Save => Ok(c.update_cipher(t, id, b)?),
             Action::Folder => {
                 let name = field_str(b, "name").ok_or(ApiError::Decode)?;
                 Ok(if ch.before.is_null() {
@@ -490,7 +495,11 @@ impl Session {
                     c.rename_folder(t, id, name)?
                 })
             }
-            Action::Share => Ok(c.share_cipher(t, id, b)?),
+            Action::Share => {
+                let mut share = b.clone();
+                share["cipher"]["encryptedFor"] = json!(self.profile.user_id);
+                Ok(c.share_cipher(t, id, &share)?)
+            }
             Action::AddFile => self.push_file(store, ch, t),
             action => {
                 match action {

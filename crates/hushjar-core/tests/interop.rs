@@ -46,7 +46,18 @@ fn register(base: &str, email: &str, password: &str, kdf: Kdf) -> SymmetricKey {
             body["kdfParallelism"] = json!(parallelism);
         }
     }
-    let response = ureq::post(format!("{base}/identity/accounts/register"))
+    let verification = ureq::post(format!(
+        "{base}/identity/accounts/register/send-verification-email"
+    ))
+    .header("Accept", "application/json")
+    .send_json(json!({"email":email}))
+    .unwrap()
+    .body_mut()
+    .read_to_string()
+    .unwrap();
+    let token = serde_json::from_str::<String>(&verification).unwrap_or(verification);
+    body["emailVerificationToken"] = json!(token);
+    let response = ureq::post(format!("{base}/identity/accounts/register/finish"))
         .send_json(&body)
         .unwrap();
     assert_eq!(response.status().as_u16(), 200, "registration failed");
