@@ -400,10 +400,35 @@ pub(super) fn set_pin(
             kept.held_pin = (!persist).then_some(unlock);
             emit(pin_state(store, &s.profile, kept, None));
         }
+        // A PIN kept after a restart needs the keyring; without one the PIN
+        // still works until Hushjar quits.
+        Err(e @ (SessionError::NoKeyring | SessionError::Keyring(_))) if persist => {
+            match s.enable_pin(store, pin, false) {
+                Ok(unlock) => {
+                    kept.held_pin = Some(unlock);
+                    emit(pin_state(store, &s.profile, kept, None));
+                    emit(Event::Failed {
+                        message: no_keyring_message(&e),
+                    });
+                }
+                Err(e) => emit(Event::Failed {
+                    message: describe(&e),
+                }),
+            }
+        }
         Err(e) => emit(Event::Failed {
             message: describe(&e),
         }),
     }
+}
+
+/// Why a PIN could not be kept after a restart.
+fn no_keyring_message(error: &SessionError) -> String {
+    let why = match error {
+        SessionError::Keyring(e) => format!("The system keyring could not be used ({e})"),
+        _ => "There is no system keyring".into(),
+    };
+    format!("{why}, so the PIN works until Hushjar quits.")
 }
 
 pub(super) fn remove_pin(store: &Store, profile: &Profile, kept: &mut Kept, emit: &dyn Fn(Event)) {
@@ -444,6 +469,9 @@ pub(super) fn unlock_with_pin(
         Err(SessionError::NoOfflineCopy) => {
             failed("This account is logged out. Unlock with your master password.".into())
         }
+        Err(SessionError::Keyring(e)) => failed(format!(
+            "The system keyring could not be opened ({e}). Try again, or unlock with your master password."
+        )),
         Err(e) => failed(describe(&e)),
     }
     None
@@ -575,7 +603,12 @@ mod interop {
 
     fn store() -> Arc<Store> {
         let dir = std::env::temp_dir().join(format!("hushjar-app-interop-{}", random_hex()));
-        Arc::new(Store::open(dir).unwrap())
+        // A test keyring, so that a PIN can be kept after a restart.
+        Arc::new(
+            Store::open(dir)
+                .unwrap()
+                .with_keyring(Arc::new(hushjar_core::keyring::MemoryKeyring::default())),
+        )
     }
 
     fn worker(store: Arc<Store>) -> (Worker, Receiver<Event>) {

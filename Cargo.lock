@@ -2487,6 +2487,7 @@ version = "0.1.0"
 dependencies = [
  "arboard",
  "async-channel",
+ "core-foundation",
  "embed-resource",
  "futures-lite",
  "getrandom 0.4.3",
@@ -2503,6 +2504,7 @@ dependencies = [
  "thiserror 2.0.21",
  "ureq",
  "uuid",
+ "windows-sys 0.61.2",
  "zbus",
  "zeroize",
 ]

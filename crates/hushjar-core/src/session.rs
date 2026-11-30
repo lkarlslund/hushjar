@@ -25,7 +25,7 @@ use offline::{Action, Change, merged};
 mod pin;
 
 pub use device_login::{DeviceLogin, DeviceLoginStatus, request_public_key};
-pub use pin::{MAX_PIN_ATTEMPTS, PinUnlock};
+pub use pin::{MAX_PIN_ATTEMPTS, PIN_KDF, PinUnlock};
 
 #[derive(Debug, thiserror::Error)]
 pub enum SessionError {
@@ -41,6 +41,10 @@ pub enum SessionError {
     WrongPin { attempts_left: u32 },
     #[error("PIN unlock is not available; unlock with the master password")]
     PinUnavailable,
+    #[error("a PIN can only be kept after a restart with a system keyring, and none was found")]
+    NoKeyring,
+    #[error("the system keyring could not be used: {0}")]
+    Keyring(std::io::Error),
     #[error("the saved key no longer opens this account; unlock with the master password")]
     KeyRejected,
     #[error("the login request has not been approved")]

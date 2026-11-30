@@ -103,7 +103,7 @@ component AccountRow inherits VerticalLayout {
         spacing: 8px;
         pin := LineEdit {
             input-type: InputType.password;
-            placeholder-text: "New PIN (4 characters or more)";
+            placeholder-text: "New PIN (4 or more characters, letters too)";
             horizontal-stretch: 1;
             accepted(text) => {
                 SettingsData.set-pin(root.index, text);

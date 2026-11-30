@@ -8,9 +8,11 @@
 use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use crate::api::{Device, Server};
 use crate::crypto::Kdf;
+use crate::keyring::Keyring;
 
 /// What Hushjar remembers about an account between runs.
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
@@ -34,6 +36,9 @@ pub struct Profile {
 #[derive(Clone)]
 pub struct Store {
     root: PathBuf,
+    /// Where secrets that must not sit in the data folder go; `None` where
+    /// the platform has no keyring.
+    keyring: Option<Arc<dyn Keyring>>,
 }
 
 /// The default data folder for this platform.
@@ -90,7 +95,26 @@ impl Store {
     pub fn open(root: PathBuf) -> io::Result<Self> {
         private_dir(&root)?;
         private_dir(&root.join("accounts"))?;
-        Ok(Self { root })
+        Ok(Self {
+            root,
+            keyring: None,
+        })
+    }
+
+    /// Uses the system's keyring for the secrets that must not be kept in
+    /// the data folder. Without one a PIN cannot be kept across restarts.
+    pub fn with_keyring(mut self, keyring: Arc<dyn Keyring>) -> Self {
+        self.keyring = Some(keyring);
+        self
+    }
+
+    pub fn keyring(&self) -> Option<&dyn Keyring> {
+        self.keyring.as_deref()
+    }
+
+    /// The name of the keyring secret that a stored PIN needs.
+    pub(crate) fn pin_secret_name(id: &str) -> String {
+        format!("pin/{id}")
     }
 
     pub fn root(&self) -> &Path {
@@ -193,7 +217,8 @@ impl Store {
     }
 
     /// Saves the PIN unlock data, for accounts whose PIN should work after
-    /// a restart. The content is the user key wrapped with a PIN-derived key.
+    /// a restart. The content is the user key wrapped with a key derived
+    /// from the PIN and a secret in the keyring.
     pub fn write_pin(&self, id: &str, data: &[u8]) -> io::Result<()> {
         let dir = self.account_dir(id)?;
         private_dir(&dir)?;
@@ -204,17 +229,35 @@ impl Store {
         fs::read(self.account_dir(id)?.join("pin.json"))
     }
 
-    /// Turns PIN unlock off for an account. Missing data is not an error.
+    /// Turns PIN unlock off for an account, removing its data and its
+    /// keyring secret. Missing data is not an error.
     pub fn remove_pin(&self, id: &str) -> io::Result<()> {
+        // Only a stored PIN has a secret, so the keyring (which may ask to
+        // be opened) is left alone when there was none.
         match fs::remove_file(self.account_dir(id)?.join("pin.json")) {
             Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
-            other => other,
+            Err(e) => Err(e),
+            Ok(()) => {
+                self.forget_pin_secret(id);
+                Ok(())
+            }
+        }
+    }
+
+    /// Removes the keyring secret of a stored PIN. Without the data file
+    /// the secret is useless, so a failure here is not reported.
+    fn forget_pin_secret(&self, id: &str) {
+        if let Some(keyring) = self.keyring() {
+            let _ = keyring.delete(&Self::pin_secret_name(id));
         }
     }
 
     /// Forgets an account on this device.
     pub fn remove(&self, id: &str) -> io::Result<()> {
         let dir = self.account_dir(id)?;
+        if dir.join("pin.json").exists() {
+            self.forget_pin_secret(id);
+        }
         if dir.exists() {
             fs::remove_dir_all(dir)
         } else {

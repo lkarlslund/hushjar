@@ -72,6 +72,14 @@ ksni = { version = "0.3", default-features = false, features = ["async-io", "blo
 resvg = { version = "0.49", default-features = false }
 zbus = "5"
 
+# The system keyring (src/desktop/keyring.rs). Both crates are already in
+# the build on these platforms, through winit and its dependencies.
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security_Credentials"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+core-foundation = "0.9"
+
 [dev-dependencies]
 # Slint's headless backend, to check the window's layout rules in unit tests
 # (src/layout_tests.rs). Internal to Slint, so pinned to its exact version.

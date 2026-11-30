@@ -1044,6 +1044,10 @@ mod sign_in_and_unlock {
             .unwrap();
         add_key_pair(&base, &first.access_token, &user_key);
         let (store, dir) = temp_store();
+        // A PIN kept after a restart needs a keyring.
+        let store = store.with_keyring(std::sync::Arc::new(
+            hushjar_core::keyring::MemoryKeyring::default(),
+        ));
         let mut session = Session::sign_in(&store, server, &email, PASSWORD, None, None).unwrap();
         session.save(&store, &named("Behind a PIN")).unwrap();
         let profile = session.profile.clone();
@@ -1056,6 +1060,16 @@ mod sign_in_and_unlock {
         assert_eq!(by_pin.vault.items, by_password.vault.items);
         assert_eq!(by_pin.synced_at, by_password.synced_at);
         assert_eq!(by_pin.export_user_key(), by_password.export_user_key());
+
+        // The data folder alone, without the keyring, does not unlock, and
+        // the useless PIN data is removed.
+        let bare = Store::open(dir.clone()).unwrap();
+        assert!(matches!(
+            Session::unlock_with_pin(&bare, &profile, "1357", None),
+            Err(SessionError::PinUnavailable)
+        ));
+        assert!(!Session::has_stored_pin(&store, &profile));
+        session.enable_pin(&store, "1357", true).unwrap();
 
         // Wrong PINs are counted on disk; the fifth turns PIN unlock off.
         for left in (1..MAX_PIN_ATTEMPTS).rev() {

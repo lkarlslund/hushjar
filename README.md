@@ -18,7 +18,12 @@ The plan, including a checklist of Bitwarden features, is in
 - Logging in with another device, and approving other devices' login
   requests after comparing fingerprint phrases.
 - Unlocking from an encrypted offline copy, with the master password or a
-  PIN, then syncing in the background.
+  PIN, then syncing in the background. A PIN may contain letters. A PIN kept
+  across restarts also needs a secret held in the system keyring (KWallet,
+  GNOME Keyring or another Secret Service on Linux, the Keychain on macOS,
+  the Credential Manager on Windows), so a copy of the data folder alone
+  cannot be used to guess it. Without a keyring the PIN works until Hushjar
+  quits.
 - Saving vault changes locally, including item and folder edits, imports,
   trash, archive, collection changes and attachments. Sync sends pending
   changes. They survive a restart. Open the account pane to resolve a sync

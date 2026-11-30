@@ -32,7 +32,10 @@ pub const APP_ID: &str = "io.github.lkarlslund.Hushjar";
 /// Opens the account store in `root`, shows the window and runs the event
 /// loop until the app quits. The Slint backend must already be selected.
 pub fn run(root: std::path::PathBuf) -> Result<(), Box<dyn std::error::Error>> {
-    let store = hushjar_core::store::Store::open(root)?;
+    let mut store = hushjar_core::store::Store::open(root)?;
+    if let Some(keyring) = desktop::keyring::system() {
+        store = store.with_keyring(keyring);
+    }
     let app = app::App::new(store)?;
 
     match std::env::var("HUSHJAR_COLOR_SCHEME").as_deref() {
