@@ -30,6 +30,7 @@ export global UnlockData {
 
 // The account pane's fingerprint phrase.
 export global AccountData {
+    callback resolve-conflict(string, bool);
     in property <string> fingerprint;
 }
 

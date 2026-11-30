@@ -323,6 +323,13 @@ export component AccountPane inherits Rectangle {
             FingerprintNote { width: min(420px, root.width - 32px); }
         }
 
+        if root.account.conflict != "": VerticalLayout {
+            spacing: 6px;
+            Text { text: root.account.conflict; color: Theme.text; wrap: word-wrap; }
+            ActionButton { text: "Keep server version"; clicked => { AccountData.resolve-conflict(root.account.conflict-token, false); } }
+            if root.account.can-keep-local: ActionButton { text: "Apply local change"; clicked => { AccountData.resolve-conflict(root.account.conflict-token, true); } }
+        }
+
         if !root.confirming: HorizontalLayout {
             alignment: center;
             spacing: 8px;

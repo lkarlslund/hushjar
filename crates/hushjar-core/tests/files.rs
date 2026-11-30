@@ -143,7 +143,17 @@ fn attachments_add_download_survive_edits_and_delete() {
     edited.note_password_change(&before);
     a.session.save(&a.store, &edited).unwrap();
     a.session.sync(&a.store).unwrap();
-    let item = a.session.vault.item(&item_id).unwrap().clone();
+    let item = a
+        .session
+        .vault
+        .items
+        .iter()
+        .find(|i| i.name == "With files")
+        .unwrap()
+        .clone();
+    let item_id = item.id.clone();
+    let small_id = id_of(&item, "hello.txt");
+    let large_id = id_of(&item, "large.bin");
     assert_eq!(item.login.password, "second");
     assert_eq!(item.attachments.len(), 2);
     assert_eq!(

@@ -252,7 +252,13 @@ fn archive_round_trip_and_saving_keeps_it() {
     archived.name = "Old site (renamed)".into();
     s.save(store, &archived).unwrap();
     s.sync(store).unwrap();
-    let again = s.vault.item(&saved.id).unwrap();
+    let again = s
+        .vault
+        .items
+        .iter()
+        .find(|i| i.name == "Old site (renamed)")
+        .unwrap();
+    let saved = again.clone();
     assert_eq!(again.name, "Old site (renamed)");
     assert!(again.archived, "saving unarchived the item");
 
@@ -260,7 +266,7 @@ fn archive_round_trip_and_saving_keeps_it() {
     assert!(!s.vault.item(&saved.id).unwrap().archived);
     assert!(matches!(
         s.archive(store, "00000000-0000-0000-0000-000000000000"),
-        Err(SessionError::Api(_))
+        Err(SessionError::NotFound)
     ));
 }
 
@@ -275,7 +281,14 @@ fn passkeys_can_be_removed_one_at_a_time() {
         .save(store, &with_passkeys(login("Passkey site"), &user, None))
         .unwrap();
     s.sync(store).unwrap();
-    let item = s.vault.item(&saved.id).unwrap().clone();
+    let item = s
+        .vault
+        .items
+        .iter()
+        .find(|i| i.name == saved.name)
+        .unwrap()
+        .clone();
+    let saved = item.clone();
     assert_eq!(item.login.passkey_details.len(), 2);
     assert_eq!(item.login.passkey_details[0].rp_id, "one.example");
     assert_eq!(
@@ -324,6 +337,21 @@ fn items_move_into_an_organisation_and_between_collections() {
     let keyed = s.save(store, &keyed).unwrap();
     s.add_attachment(store, &keyed.id, "keyed.txt", b"keyed bytes")
         .unwrap();
+    s.sync(store).unwrap();
+    let plain = s
+        .vault
+        .items
+        .iter()
+        .find(|i| i.name == plain.name)
+        .unwrap()
+        .clone();
+    let keyed = s
+        .vault
+        .items
+        .iter()
+        .find(|i| i.name == keyed.name)
+        .unwrap()
+        .clone();
 
     assert!(matches!(
         s.move_to_organization(store, &plain.id, &org, &[]),

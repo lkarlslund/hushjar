@@ -265,10 +265,10 @@ fn menu_entries(item: &core::Item, online: bool, has_organizations: bool) -> Vec
 // ---------------------------------------------------------------- state
 
 impl State {
-    fn online(&self, account: usize) -> bool {
+    fn account_unlocked(&self, account: usize) -> bool {
         self.accounts
             .get(account)
-            .is_some_and(|a| a.vault.is_some() && !a.needs_sign_in)
+            .is_some_and(|a| a.vault.is_some())
     }
 
     fn shown_item(&self) -> Option<(usize, String)> {
@@ -432,7 +432,7 @@ fn render_item_extras(data: &ItemExtras, state: &State) {
             .is_some_and(|v| !v.organizations.is_empty())
     };
     let menu = saved
-        .map(|(a, item)| menu_entries(item, state.online(a), has_orgs(a)))
+        .map(|(a, item)| menu_entries(item, state.account_unlocked(a), has_orgs(a)))
         .unwrap_or_default();
     data.set_menu(rows_model(menu));
     data.set_reprompt_locked(locked);
@@ -456,8 +456,8 @@ fn render_item_extras(data: &ItemExtras, state: &State) {
                 })
                 .collect();
             let passkeys = item.login.passkey_details.iter().map(passkey_row).collect();
-            let can_change = item.editable && !item.deleted && state.online(a);
-            (attachments, passkeys, can_change, state.online(a))
+            let can_change = item.editable && !item.deleted && state.account_unlocked(a);
+            (attachments, passkeys, can_change, state.account_unlocked(a))
         }
         None => (vec![], vec![], false, false),
     };
@@ -571,7 +571,7 @@ fn render_folder_extras(data: &ItemExtras, state: &State) {
         _ => None,
     };
     data.set_folder_busy(state.extras.folder_busy);
-    match target.filter(|t| state.online(t.account)) {
+    match target.filter(|t| state.account_unlocked(t.account)) {
         Some(t) => {
             data.set_folder_actions(true);
             data.set_folder_name(s(&t.path));
@@ -588,7 +588,7 @@ fn menu_picked(win: &AppWindow, st: &Shared, id: &str) {
     let Some((account, item)) = st.borrow().shown_item() else {
         return;
     };
-    if !st.borrow().online(account) {
+    if !st.borrow().account_unlocked(account) {
         toast(win, st, "Sign in again to change items in this account");
         return;
     }
@@ -838,7 +838,7 @@ fn usable_attachment(
         let (account, id) = state.shown_item()?;
         if state.reprompt_locked(account, &id) {
             Err("Enter your master password first")
-        } else if !state.online(account) {
+        } else if !state.account_unlocked(account) {
             Err("Sign in again to open attachments")
         } else if !state.extras.attachment_busy.is_empty() {
             return None;
@@ -1017,7 +1017,7 @@ fn add_attachment(win: &AppWindow, st: &Shared) {
         state
             .shown_item()
             .filter(|(a, id)| {
-                state.online(*a)
+                state.account_unlocked(*a)
                     && state
                         .core_item(*a, id)
                         .is_some_and(|i| i.editable && !i.deleted)

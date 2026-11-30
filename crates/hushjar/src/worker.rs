@@ -51,6 +51,7 @@ pub enum Command {
         second: Option<(TwoFactorProvider, String, bool)>,
     },
     Sync,
+    ResolveConflict(String, bool),
     Save(Box<Item>),
     Trash(String),
     Restore(String),
@@ -482,9 +483,15 @@ fn run(
                     _ => emit(Event::NeedsSignIn { two_factor: vec![] }),
                 }
             }
-            Err(e) => emit(Event::Failed {
-                message: format!("Working offline: {}", describe(&e)),
-            }),
+            Err(e) => {
+                emit(Event::Changed {
+                    vault: session.vault.clone(),
+                    message: "Sync incomplete".into(),
+                });
+                emit(Event::Failed {
+                    message: describe(&e),
+                });
+            }
         };
 
     loop {
@@ -587,6 +594,16 @@ fn run(
             Command::Sync => {
                 if let Some(s) = session.as_mut() {
                     go_online(s, None, &emit);
+                }
+            }
+            Command::ResolveConflict(token, local) => {
+                if let Some(s) = session.as_mut() {
+                    match s.resolve_conflict(&store, &token, local) {
+                        Ok(()) => go_online(s, None, &emit),
+                        Err(e) => emit(Event::Failed {
+                            message: describe(&e),
+                        }),
+                    }
                 }
             }
             Command::Save(item) => {
@@ -849,7 +866,11 @@ fn after_sign_in(
 
 /// Locks and forgets the session and the offline copy.
 fn log_out(session: &mut Option<Session>, profile: Option<&Profile>, store: &Store) {
-    *session = None;
+    if let Some(s) = session.take()
+        && s.preserve_pending_on_logout(store).is_err()
+    {
+        return;
+    }
     if let Some(p) = profile {
         let _ = store.forget_offline_copy(&p.id);
     }
@@ -1159,6 +1180,7 @@ mod tests {
         std::thread::sleep(Duration::from_secs(2)); // Let the hub connect.
         let started = Instant::now();
         other.save(&other_store, &item).unwrap();
+        other.sync(&other_store).unwrap();
 
         // The worker syncs without being asked.
         wait_for(&events, Duration::from_secs(20), "live sync", |e| match e {

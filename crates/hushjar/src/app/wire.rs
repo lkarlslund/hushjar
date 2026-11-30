@@ -22,6 +22,17 @@ pub(super) fn wire(w: &AppWindow, state: &Shared) {
     }
 
     on!(on_activity, |win, st| {});
+    let shared = state.clone();
+    w.global::<crate::AccountData>()
+        .on_resolve_conflict(move |token, local| {
+            let st = shared.borrow();
+            if let Shown::Account(account) = st.shown {
+                let _ = st.accounts[account]
+                    .worker
+                    .tx
+                    .send(Command::ResolveConflict(token.to_string(), local));
+            }
+        });
     on!(on_filter_edited, |win, st, text: SharedString| {
         st.borrow_mut().filter = text.to_string();
         refresh_tree(&win, st);

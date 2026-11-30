@@ -535,6 +535,61 @@ mod live_updates {
     }
 
     #[test]
+    fn offline_renames_survive_restart_and_conflicts_require_a_choice() {
+        let Some(base) = server() else { return };
+        let email = unique_email("conflict");
+        register(
+            &base,
+            &email,
+            PASSWORD,
+            Kdf::Pbkdf2 {
+                iterations: 600_000,
+            },
+        );
+        let server = Server::parse(&base).unwrap();
+        let (a_store, a_dir) = temp_store();
+        let (b_store, b_dir) = temp_store();
+        let mut a =
+            Session::sign_in(&a_store, server.clone(), &email, PASSWORD, None, None).unwrap();
+        a.save(&a_store, &note("Original")).unwrap();
+        a.sync(&a_store).unwrap();
+        let mut b = Session::sign_in(&b_store, server, &email, PASSWORD, None, None).unwrap();
+        for keep_local in [true, false] {
+            let mut local = a.vault.items[0].clone();
+            local.name = format!("Local {keep_local}");
+            a.save(&a_store, &local).unwrap();
+            let profile = a.profile.clone();
+            drop(a);
+            a = Session::unlock(&a_store, &profile, PASSWORD).unwrap();
+            assert_eq!(a.vault.items[0].name, local.name);
+            b.sync(&b_store).unwrap();
+            let mut remote = b.vault.items[0].clone();
+            remote.name = format!("Server {keep_local}");
+            b.save(&b_store, &remote).unwrap();
+            b.sync(&b_store).unwrap();
+            assert!(a.sync(&a_store).is_err());
+            assert_eq!(a.pending_count(), 1);
+            let token = a.vault.conflict_token.clone();
+            assert!(!token.is_empty());
+            assert!(a.resolve_conflict(&a_store, "stale", keep_local).is_err());
+            a.resolve_conflict(&a_store, &token, keep_local).unwrap();
+            a.sync(&a_store).unwrap();
+            b.sync(&b_store).unwrap();
+            assert_eq!(
+                b.vault.items[0].name,
+                if keep_local {
+                    local.name.as_str()
+                } else {
+                    remote.name.as_str()
+                }
+            );
+            assert_eq!(a.pending_count(), 0);
+        }
+        std::fs::remove_dir_all(a_dir).unwrap();
+        std::fs::remove_dir_all(b_dir).unwrap();
+    }
+
+    #[test]
     fn changes_from_another_device_arrive() {
         let Some(base) = server() else { return };
         let email = unique_email("live");
@@ -573,6 +628,7 @@ mod live_updates {
 
         // Our own change carries our device identifier and is ignored.
         session.save(&store, &note("Mine")).unwrap();
+        session.sync(&store).unwrap();
         assert_eq!(
             rx.recv_timeout(Duration::from_secs(2)).ok(),
             None,
@@ -588,6 +644,7 @@ mod live_updates {
         );
         let started = Instant::now();
         other.save(&store2, &note("Theirs")).unwrap();
+        other.sync(&store2).unwrap();
         assert_eq!(
             rx.recv_timeout(Duration::from_secs(5)).ok(),
             Some(Notification::VaultChanged)
@@ -856,6 +913,7 @@ mod sign_in_and_unlock {
         let mut a =
             Session::sign_in(&store_a, server.clone(), &email, PASSWORD, None, None).unwrap();
         a.save(&store_a, &named("Shared by device login")).unwrap();
+        a.sync(&store_a).unwrap();
         assert_eq!(a.account_public_key().as_deref(), Some(&account_key[..]));
         assert!(!a.user_id().is_empty());
 

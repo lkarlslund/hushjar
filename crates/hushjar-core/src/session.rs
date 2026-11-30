@@ -20,6 +20,8 @@ use crate::store::{Profile, Store};
 use crate::vault::{self, Item, Keys, Vault, VaultError};
 
 mod device_login;
+mod offline;
+use offline::{Action, Change, merged};
 mod pin;
 
 pub use device_login::{DeviceLogin, DeviceLoginStatus, request_public_key};
@@ -116,11 +118,14 @@ struct Online {
 }
 
 pub struct Session {
+    store: Store,
     pub profile: Profile,
     client: Client,
     keys: Keys,
     pub vault: Vault,
     sync: Value,
+    pending: Vec<Change>,
+    conflict: Option<(String, Value)>,
     online: Option<Online>,
     refresh: Option<Zeroizing<String>>,
     remember: Option<Zeroizing<String>>,
@@ -308,11 +313,34 @@ impl Session {
         };
         let keys = Keys::new(user, private.as_ref(), &sync);
         let vault = vault::decrypt_sync(&sync, &keys);
-        let session = Session {
+        let pending = if let Some(previous) = existing {
+            match Self::open_offline(store, previous, keys.user.clone()) {
+                Ok(local) => local.pending,
+                Err(SessionError::NoOfflineCopy) => match store.logout_queue(&previous.id) {
+                    Ok(sealed) => {
+                        let plain = crypto::open(
+                            &cache_key(&keys.user, previous),
+                            b"hushjar-logout-queue-v1",
+                            &sealed,
+                        )?;
+                        serde_json::from_slice(&plain).map_err(|_| CryptoError::Malformed)?
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+                    Err(e) => return Err(e.into()),
+                },
+                Err(e) => return Err(e),
+            }
+        } else {
+            Vec::new()
+        };
+        let mut session = Session {
+            store: store.clone(),
             profile,
             client,
             keys,
             vault,
+            pending,
+            conflict: None,
             sync,
             online: Some(Online {
                 access: login.access_token,
@@ -322,8 +350,10 @@ impl Session {
             remember: login.two_factor_token,
             synced_at: Some(unix_now()),
         };
+        session.refresh_local();
         store.save_profile(&session.profile)?;
         session.persist(store)?;
+        store.clear_logout_queue(&session.profile.id)?;
         Ok(session)
     }
 
@@ -389,9 +419,13 @@ impl Session {
         profile: &Profile,
         user: SymmetricKey,
     ) -> Result<Session, SessionError> {
-        let sealed = store
-            .read_cache(&profile.id)
-            .map_err(|_| SessionError::NoOfflineCopy)?;
+        let sealed = store.read_cache(&profile.id).map_err(|e| {
+            if e.kind() == std::io::ErrorKind::NotFound {
+                SessionError::NoOfflineCopy
+            } else {
+                SessionError::Storage(e)
+            }
+        })?;
         let plain = crypto::open(&cache_key(&user, profile), &cache_aad(profile), &sealed)?;
         let cache: Value = serde_json::from_slice(&plain).map_err(|_| CryptoError::Malformed)?;
         let sync = cache.get("sync").cloned().unwrap_or(Value::Null);
@@ -408,7 +442,8 @@ impl Session {
                 .and_then(Value::as_str)
                 .map(|s| Zeroizing::new(s.to_string()))
         };
-        Ok(Session {
+        let mut session = Session {
+            store: store.clone(),
             profile: profile.clone(),
             client: Client::new(profile.server.clone()),
             keys,
@@ -418,7 +453,16 @@ impl Session {
             synced_at: cache.get("synced_at").and_then(Value::as_u64),
             sync,
             online: None,
-        })
+            conflict: None,
+            pending: cache
+                .get("pending")
+                .map(|v| serde_json::from_value(v.clone()))
+                .transpose()
+                .map_err(|_| CryptoError::Malformed)?
+                .unwrap_or_default(),
+        };
+        session.refresh_local();
+        Ok(session)
     }
 
     /// Signs in again for an unlocked account whose tokens have expired.
@@ -469,6 +513,20 @@ impl Session {
         self.online
             .as_ref()
             .is_some_and(|o| o.expires > Instant::now())
+    }
+
+    pub fn preserve_pending_on_logout(&self, store: &Store) -> Result<(), SessionError> {
+        if !self.pending.is_empty() {
+            let plain =
+                Zeroizing::new(serde_json::to_vec(&self.pending).map_err(std::io::Error::other)?);
+            let sealed = crypto::seal(
+                &cache_key(&self.keys.user, &self.profile),
+                b"hushjar-logout-queue-v1",
+                &plain,
+            );
+            store.save_logout_queue(&self.profile.id, &sealed)?;
+        }
+        Ok(())
     }
 
     /// A valid access token, refreshing it when needed.
@@ -529,6 +587,7 @@ impl Session {
 
     pub fn sync(&mut self, store: &Store) -> Result<(), SessionError> {
         let sync = self.with_token(|c, t| c.sync(t))?;
+        let sync = self.flush(store, sync)?;
         let private = self
             .profile
             .encrypted_private_key
@@ -546,6 +605,7 @@ impl Session {
     fn persist(&self, store: &Store) -> Result<(), SessionError> {
         let cache = json!({
             "sync": self.sync,
+            "pending": self.pending,
             "refresh_token": self.refresh.as_deref().map(String::as_str),
             "remember_token": self.remember.as_deref().map(String::as_str),
             "synced_at": self.synced_at,
@@ -560,72 +620,58 @@ impl Session {
         Ok(())
     }
 
-    /// Replaces or adds one item in the stored sync data and the vault.
-    fn apply_cipher(&mut self, store: &Store, raw: Value) -> Result<Item, SessionError> {
-        let id = field_str(&raw, "id").unwrap_or_default().to_string();
-        if let Some(list) = self.sync.get_mut("ciphers").and_then(Value::as_array_mut) {
-            match list
-                .iter_mut()
-                .find(|c| field_str(c, "id") == Some(id.as_str()))
-            {
-                Some(slot) => *slot = raw.clone(),
-                None => list.push(raw.clone()),
-            }
-        }
-        let item = vault::decrypt_item(&raw, &self.keys);
-        match self.vault.items.iter_mut().find(|i| i.id == id) {
-            Some(slot) => *slot = item.clone(),
-            None => self.vault.items.push(item.clone()),
-        }
-        self.persist(store)?;
-        Ok(item)
-    }
-
-    /// Saves an edited or new item and returns the server's copy.
-    ///
-    /// A new item is posted once. If the reply is lost, the result is
-    /// [`SessionError::SaveUncertain`] and nothing is retried: sync first to
-    /// see whether it arrived, so no duplicate is created.
+    /// Saves an item to the encrypted local queue without requiring a token.
     pub fn save(&mut self, store: &Store, item: &Item) -> Result<Item, SessionError> {
         if !item.editable {
             return Err(SessionError::ReadOnly);
         }
-        let body = vault::encrypt_item(item, &self.keys)?;
-        let reply = if item.is_new() {
-            let token = self.token()?;
-            let result = match &item.organization_id {
-                Some(_) => self
-                    .client
-                    .create_org_cipher(&token, &body, &item.collection_ids),
-                None => self.client.create_cipher(&token, &body),
-            };
-            match result {
-                Ok(reply) => reply,
-                Err(ApiError::Network(_)) | Err(ApiError::Decode) => {
-                    return Err(SessionError::SaveUncertain);
-                }
-                Err(other) => return Err(other.into()),
+        if !item.is_new() {
+            let current = self.vault.item(&item.id).ok_or(SessionError::NotFound)?;
+            if !current.editable {
+                return Err(SessionError::ReadOnly);
             }
+        }
+        let body = vault::encrypt_item(item, &self.keys)?;
+        let id = if item.is_new() {
+            uuid::Uuid::new_v4().to_string()
         } else {
-            let id = item.id.clone();
-            self.with_token(|c, t| c.update_cipher(t, &id, &body))?
+            item.id.clone()
         };
-        self.apply_cipher(store, reply)
+        let mut after = merged(&item.raw, &body);
+        after["id"] = json!(id);
+        after["collectionIds"] = json!(item.collection_ids);
+        self.queue(
+            store,
+            Change::new(
+                Action::Save,
+                &id,
+                if item.is_new() {
+                    Value::Null
+                } else {
+                    item.raw.clone()
+                },
+                after,
+                body,
+            ),
+        )?;
+        self.vault.item(&id).cloned().ok_or(SessionError::NotFound)
     }
 
     pub fn trash(&mut self, store: &Store, id: &str) -> Result<(), SessionError> {
-        self.with_token(|c, t| c.trash_cipher(t, id))?;
-        self.sync(store)
+        self.item_action(
+            store,
+            id,
+            Action::Trash,
+            json!({"deletedDate":vault::now_iso()}),
+        )
     }
 
     pub fn restore(&mut self, store: &Store, id: &str) -> Result<(), SessionError> {
-        self.with_token(|c, t| c.restore_cipher(t, id))?;
-        self.sync(store)
+        self.item_action(store, id, Action::Restore, json!({"deletedDate":null}))
     }
 
     pub fn delete(&mut self, store: &Store, id: &str) -> Result<(), SessionError> {
-        self.with_token(|c, t| c.delete_cipher(t, id))?;
-        self.sync(store)
+        self.item_action(store, id, Action::Delete, Value::Null)
     }
 
     /// The keys that open this account's items, for export and import.
@@ -633,10 +679,8 @@ impl Session {
         &self.keys
     }
 
-    /// Uploads parsed import data as new items, then syncs. Folders that
-    /// already exist by name are reused. Posted once: if the reply is lost
-    /// the result is [`SessionError::SaveUncertain`] and nothing is retried,
-    /// so sync first to see whether it arrived.
+    /// Saves the imported items and folders in one local cache write.
+    /// Reuses folders with the same name.
     pub fn import(
         &mut self,
         store: &Store,
@@ -649,23 +693,50 @@ impl Session {
             ))));
         }
         let (body, summary) = import::request(parsed, &self.vault, &self.keys)?;
-        let token = self.token()?;
-        match self.client.import_ciphers(&token, &body) {
-            Ok(()) => {}
-            Err(ApiError::Network(_)) | Err(ApiError::Decode) => {
-                return Err(SessionError::SaveUncertain);
+        let start = self.pending.len();
+        let mut ids = Vec::new();
+        for folder in body["folders"].as_array().unwrap() {
+            if let Some(id) = field_str(folder, "id") {
+                ids.push(id.to_owned());
+                continue;
             }
-            Err(other) => return Err(other.into()),
+            let id = uuid::Uuid::new_v4().to_string();
+            let mut after = folder.clone();
+            after["id"] = json!(id);
+            self.pending.push(Change::new(
+                Action::Folder,
+                &id,
+                Value::Null,
+                after,
+                folder.clone(),
+            ));
+            ids.push(id);
         }
-        self.sync(store)?;
+        for (entry, mut cipher) in parsed
+            .items
+            .iter()
+            .zip(body["ciphers"].as_array().unwrap().iter().cloned())
+        {
+            if let Some(index) = entry.folder {
+                cipher["folderId"] = json!(ids.get(index));
+            }
+            let id = uuid::Uuid::new_v4().to_string();
+            let mut after = cipher.clone();
+            after["id"] = json!(id);
+            self.pending
+                .push(Change::new(Action::Save, &id, Value::Null, after, cipher));
+        }
+        if let Err(e) = self.persist(store) {
+            self.pending.truncate(start);
+            return Err(e);
+        }
+        self.refresh_local();
         Ok(summary)
     }
 
     pub fn create_folder(&mut self, store: &Store, name: &str) -> Result<String, SessionError> {
-        let encrypted = self.keys.user.encrypt_str(name);
-        let reply = self.with_token(|c, t| c.create_folder(t, &encrypted))?;
-        let id = field_str(&reply, "id").unwrap_or_default().to_string();
-        self.sync(store)?;
+        let id = uuid::Uuid::new_v4().to_string();
+        self.folder_action(store, &id, Action::Folder, Some(name))?;
         Ok(id)
     }
 
@@ -676,9 +747,10 @@ impl Session {
         id: &str,
         name: &str,
     ) -> Result<(), SessionError> {
-        let encrypted = self.keys.user.encrypt_str(name);
-        self.with_token(|c, t| c.rename_folder(t, id, &encrypted))?;
-        self.sync(store)
+        if !self.vault.folders.iter().any(|f| f.id == id) {
+            return Err(SessionError::NotFound);
+        }
+        self.folder_action(store, id, Action::Folder, Some(name))
     }
 
     /// Renames a folder and every folder nested under it: all whose name is
@@ -694,11 +766,9 @@ impl Session {
         let renames = folder_renames(&self.vault.folders, old_prefix, new_prefix);
         let mut done = 0;
         for (id, name) in &renames {
-            let encrypted = self.keys.user.encrypt_str(name);
-            self.with_token(|c, t| c.rename_folder(t, id, &encrypted))?;
+            self.rename_folder(store, id, name)?;
             done += 1;
         }
-        self.sync(store)?;
         Ok(done)
     }
 
@@ -707,22 +777,22 @@ impl Session {
     /// removes only the folder links). Nested folders are separate folders
     /// and are not deleted.
     pub fn delete_folder(&mut self, store: &Store, id: &str) -> Result<(), SessionError> {
-        self.with_token(|c, t| c.delete_folder(t, id))?;
-        self.sync(store)
+        self.folder_action(store, id, Action::DeleteFolder, None)
     }
 
     /// Archives an item.
     pub fn archive(&mut self, store: &Store, id: &str) -> Result<(), SessionError> {
-        self.with_token(|c, t| c.archive_cipher(t, id))
-            .map_err(archive_error)?;
-        self.sync(store)
+        self.item_action(
+            store,
+            id,
+            Action::Archive,
+            json!({"archivedDate":vault::now_iso()}),
+        )
     }
 
     /// Takes an item out of the archive.
     pub fn unarchive(&mut self, store: &Store, id: &str) -> Result<(), SessionError> {
-        self.with_token(|c, t| c.unarchive_cipher(t, id))
-            .map_err(archive_error)?;
-        self.sync(store)
+        self.item_action(store, id, Action::Unarchive, json!({"archivedDate":null}))
     }
 
     /// Removes one passkey from a login and saves it; the others are kept
@@ -766,8 +836,29 @@ impl Session {
         self.check_collections(organization_id, collection_ids)?;
         let cipher = vault::share_body(item, &self.keys, organization_id)?;
         let body = json!({ "cipher": cipher, "collectionIds": collection_ids });
-        self.with_token(|c, t| c.share_cipher(t, item_id, &body))?;
-        self.sync(store)?;
+        let mut after = merged(&item.raw, &body["cipher"]);
+        if let Some(list) = after.get_mut("attachments").and_then(Value::as_array_mut) {
+            for attachment in list {
+                let Some(id) = field_str(attachment, "id") else {
+                    continue;
+                };
+                if let Some(meta) = body["cipher"]["attachments2"].get(id) {
+                    if let (Some(old), Some(new)) = (
+                        field_str(attachment, "fileName"),
+                        field_str(meta, "fileName"),
+                    ) && let Ok(data) = store.read_attachment(&self.profile.id, old)
+                    {
+                        store.write_attachment(&self.profile.id, new, &data)?;
+                    }
+                    *attachment = merged(attachment, meta);
+                }
+            }
+        }
+        after["collectionIds"] = json!(collection_ids);
+        self.queue(
+            store,
+            Change::new(Action::Share, item_id, item.raw.clone(), after, body),
+        )?;
         self.vault
             .item(item_id)
             .cloned()
@@ -788,8 +879,12 @@ impl Session {
             ));
         };
         self.check_collections(&organization, collection_ids)?;
-        self.with_token(|c, t| c.set_cipher_collections(t, item_id, collection_ids))?;
-        self.sync(store)?;
+        self.item_action(
+            store,
+            item_id,
+            Action::Collections,
+            json!({"collectionIds":collection_ids}),
+        )?;
         self.vault
             .item(item_id)
             .cloned()
@@ -838,31 +933,43 @@ impl Session {
             .ok_or(SessionError::NotFound)?
             .raw
             .clone();
-        let info = self.with_token(|c, t| c.attachment_info(t, item_id, attachment_id))?;
-        let url = field_str(&info, "url").ok_or(ApiError::Decode)?.to_string();
-        let wrapped = field_str(&info, "key").map(str::to_string).or_else(|| {
-            field(&raw, "attachments")
-                .and_then(Value::as_array)?
-                .iter()
-                .find(|a| field_str(a, "id") == Some(attachment_id))
-                .and_then(|a| field_str(a, "key"))
-                .map(str::to_string)
-        });
+        let attachment = field(&raw, "attachments")
+            .and_then(Value::as_array)
+            .ok_or(SessionError::NotFound)?
+            .iter()
+            .find(|a| field_str(a, "id") == Some(attachment_id))
+            .ok_or(SessionError::NotFound)?;
+        let name = field_str(attachment, "fileName").ok_or(ApiError::Decode)?;
+        let cached = self.store.read_attachment(&self.profile.id, name);
+        let info = if cached.is_ok() {
+            Value::Null
+        } else {
+            self.with_token(|c, t| c.attachment_info(t, item_id, attachment_id))?
+        };
+        let wrapped = field_str(&info, "key").or_else(|| field_str(attachment, "key"));
         let key = match wrapped {
             Some(wrapped) => vault::item_key(&raw, &self.keys)
                 .ok_or(VaultError::MissingKey)?
-                .unwrap_key(&wrapped)?,
+                .unwrap_key(wrapped)?,
             None => self
                 .keys
                 .owner(field_str(&raw, "organizationId"))
                 .ok_or(VaultError::MissingKey)?
                 .clone(),
         };
-        let encrypted = self.client.download(&url)?;
-        Ok(key.decrypt_buffer(&encrypted)?)
+        if let Ok(data) = cached {
+            return Ok(key.decrypt_buffer(&data)?);
+        }
+        let encrypted = self
+            .client
+            .download(field_str(&info, "url").ok_or(ApiError::Decode)?)?;
+        let plain = key.decrypt_buffer(&encrypted)?;
+        self.store
+            .write_attachment(&self.profile.id, name, &encrypted)?;
+        Ok(plain)
     }
 
-    /// Attaches a file to an item and returns the item as stored after.
+    /// Encrypts a file for offline access and queues its upload.
     ///
     /// A new 64-byte attachment key encrypts the contents and is wrapped
     /// with the item key (or the account or organisation key for items
@@ -898,33 +1005,62 @@ impl Session {
         if let Some(revision) = field_str(&raw, "revisionDate") {
             body["lastKnownRevisionDate"] = json!(revision);
         }
-        let reply = self.with_token(|c, t| c.create_attachment(t, item_id, &body))?;
-        let attachment_id = field_str(&reply, "attachmentId")
-            .ok_or(ApiError::Decode)?
-            .to_string();
-        let uploaded = self.token().and_then(|token| {
-            let target = FileUpload::from_reply(&reply)?;
-            Ok(match target {
-                FileUpload::Direct => self.client.upload_attachment(
-                    &token,
-                    item_id,
-                    &attachment_id,
-                    &encrypted_name,
-                    &data,
-                ),
-                FileUpload::Azure(url) => self.client.upload_azure(&url, &data),
-            }?)
-        });
-        if let Err(error) = uploaded {
-            // Best effort: do not leave an attachment without contents.
-            let _ = self.with_token(|c, t| c.delete_attachment(t, item_id, &attachment_id));
-            return Err(error);
-        }
-        self.sync(store)?;
+        store.write_attachment(&self.profile.id, &encrypted_name, &data)?;
+        let mut list = field(&raw, "attachments")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        list.push(json!({"id":uuid::Uuid::new_v4().to_string(),"fileName":encrypted_name,"size":data.len().to_string(),"sizeName":format!("{} bytes",data.len()),"key":body["key"]}));
+        let after = merged(&raw, &json!({"attachments":list}));
+        self.queue(
+            store,
+            Change::new(Action::AddFile, item_id, raw, after, body),
+        )?;
         self.vault
             .item(item_id)
             .cloned()
             .ok_or(SessionError::NotFound)
+    }
+
+    fn push_file(
+        &mut self,
+        store: &Store,
+        ch: &Change,
+        token: &str,
+    ) -> Result<Value, SessionError> {
+        let item_id = &ch.id;
+        let body = &ch.body;
+        let encrypted_name = field_str(body, "fileName").ok_or(ApiError::Decode)?;
+        let data = store.read_attachment(&self.profile.id, encrypted_name)?;
+        let reply = self.client.create_attachment(token, item_id, body)?;
+        let attachment_id = field_str(&reply, "attachmentId")
+            .ok_or(ApiError::Decode)?
+            .to_string();
+        let uploaded = (|| -> Result<(), SessionError> {
+            let target = FileUpload::from_reply(&reply)?;
+            Ok(match target {
+                FileUpload::Direct => self.client.upload_attachment(
+                    token,
+                    item_id,
+                    &attachment_id,
+                    encrypted_name,
+                    &data,
+                ),
+                FileUpload::Azure(url) => self.client.upload_azure(&url, &data),
+            }?)
+        })();
+        if let Err(error) = uploaded {
+            // Best effort: do not leave an attachment without contents.
+            if self
+                .client
+                .delete_attachment(token, item_id, &attachment_id)
+                .is_err()
+            {
+                return Err(SessionError::SaveUncertain);
+            }
+            return Err(error);
+        }
+        Ok(Value::Null)
     }
 
     /// Deletes an attachment from an item.
@@ -934,8 +1070,30 @@ impl Session {
         item_id: &str,
         attachment_id: &str,
     ) -> Result<(), SessionError> {
-        self.with_token(|c, t| c.delete_attachment(t, item_id, attachment_id))?;
-        self.sync(store)
+        let item = self.vault.item(item_id).ok_or(SessionError::NotFound)?;
+        if !item.editable {
+            return Err(SessionError::ReadOnly);
+        }
+        let mut list = field(&item.raw, "attachments")
+            .and_then(Value::as_array)
+            .cloned()
+            .ok_or(SessionError::NotFound)?;
+        let index = list
+            .iter()
+            .position(|a| field_str(a, "id") == Some(attachment_id))
+            .ok_or(SessionError::NotFound)?;
+        let removed = list.remove(index);
+        let after = merged(&item.raw, &json!({"attachments":list}));
+        self.queue(
+            store,
+            Change::new(
+                Action::DeleteFile,
+                item_id,
+                item.raw.clone(),
+                after,
+                json!({"attachmentId":attachment_id,"fileName":removed["fileName"]}),
+            ),
+        )
     }
 
     /// The share link for a saved Send, or `None` if it has no access id
@@ -986,7 +1144,7 @@ impl Session {
     /// password; `None` keeps the current one (see
     /// [`Session::remove_send_password`]).
     ///
-    /// Like [`Session::save`], a new Send is posted once: a lost reply gives
+    /// A new Send is posted once: a lost reply gives
     /// [`SessionError::SaveUncertain`]. New file Sends use
     /// [`Session::create_file_send`].
     pub fn save_send(

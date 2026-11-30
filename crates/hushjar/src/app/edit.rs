@@ -14,18 +14,12 @@ pub(super) fn begin_edit(win: &AppWindow, st: &Shared) {
         let Some(item) = state.item(account, &id).cloned() else {
             return;
         };
-        let online =
-            state.accounts[account].vault.is_some() && !state.accounts[account].needs_sign_in;
         if state.reprompt_locked(account, &id) {
             drop(state);
             toast(win, st, "Enter your master password first");
             return;
         }
-        if item.deleted || !item.editable || !online {
-            drop(state);
-            if !online {
-                toast(win, st, "Sign in again to edit items in this account");
-            }
+        if item.deleted || !item.editable {
             return;
         }
         let Some(core) = state.core_item(account, &id).cloned() else {
@@ -138,8 +132,7 @@ pub(super) fn quick_save(win: &AppWindow, st: &Shared, change: impl FnOnce(&mut 
     let Shown::Item { account, id } = state.shown.clone() else {
         return;
     };
-    let editable = state.item(account, &id).is_some_and(|i| i.editable)
-        && !state.accounts[account].needs_sign_in;
+    let editable = state.item(account, &id).is_some_and(|i| i.editable);
     let Some(mut core) = state.core_item(account, &id).cloned().filter(|_| editable) else {
         drop(state);
         toast(win, st, "This item cannot be changed right now");
@@ -243,7 +236,7 @@ pub(super) fn new_item(win: &AppWindow, st: &Shared) -> bool {
     {
         let mut s = st.borrow_mut();
         let selected = s.selected.as_deref().and_then(|k| s.row(k)).cloned();
-        let usable = |a: &AccountState| a.vault.is_some() && !a.needs_sign_in;
+        let usable = |a: &AccountState| a.vault.is_some();
         let account = selected
             .as_ref()
             .map(|r| r.account)

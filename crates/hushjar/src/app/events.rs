@@ -100,7 +100,16 @@ pub(super) fn handle_account_event(win: &AppWindow, st: &Shared, id: &str, event
             refresh_tree(win, st);
             reselect_shown(win, st);
             render(win, st);
-            toast(win, st, if was_new { "Created" } else { "Saved" });
+            update_sync_text(win, st);
+            toast(
+                win,
+                st,
+                if was_new {
+                    "Created locally"
+                } else {
+                    "Saved locally"
+                },
+            );
             run_pending(win, st);
         }
         Event::Changed { vault, message } => {

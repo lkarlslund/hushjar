@@ -572,9 +572,12 @@ impl Client {
         ]
         .into_iter()
         .flatten()
-        .find(|m| !m.trim().is_empty())
-        .unwrap_or("the server refused the request");
-        ApiError::Rejected(message.to_string())
+        .find(|m| !m.trim().is_empty());
+        ApiError::Rejected(
+            message
+                .map(str::to_owned)
+                .unwrap_or_else(|| format!("the server refused the request (HTTP {status})")),
+        )
     }
 
     pub fn prelogin(&self, email: &str) -> Result<Kdf, ApiError> {

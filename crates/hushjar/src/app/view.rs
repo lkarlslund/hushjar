@@ -26,8 +26,16 @@ pub(super) fn update_sync_text(win: &AppWindow, st: &Shared) {
         .filter(|a| a.vault.is_some())
         .filter_map(|a| a.synced_at)
         .max();
+    let pending: usize = state
+        .accounts
+        .iter()
+        .filter_map(|a| a.vault.as_ref())
+        .map(|v| v.pending_changes)
+        .sum();
     let text = if state.accounts.iter().any(|a| a.busy && a.vault.is_some()) {
         "Syncing…".to_string()
+    } else if pending > 0 {
+        format!("Pending changes: {pending}")
     } else if !state.any_unlocked() {
         String::new()
     } else {
@@ -140,6 +148,9 @@ pub(super) fn account_summary(a: &AccountState) -> AccountSummary {
         relative(a.synced_at)
     };
     AccountSummary {
+        conflict: s(a.vault.as_ref().map_or("", |v| &v.conflict)),
+        conflict_token: s(a.vault.as_ref().map_or("", |v| &v.conflict_token)),
+        can_keep_local: a.vault.as_ref().is_some_and(|v| v.can_keep_local),
         email: s(&a.profile.email),
         server: s(&a.profile.server.name),
         tint: color(a.view.tint),
@@ -337,10 +348,7 @@ pub(super) fn render_header(win: &AppWindow, st: &Shared) {
         .draft
         .as_ref()
         .is_some_and(|d| d.is_new && d.item.id == *id);
-    let unlocked = st
-        .accounts
-        .get(*account)
-        .is_some_and(|a| a.vault.is_some() && !a.needs_sign_in);
+    let unlocked = st.accounts.get(*account).is_some_and(|a| a.vault.is_some());
     win.set_header(ItemHeader {
         name: s(if item.name.is_empty() && !st.editing_shown() {
             "Untitled"

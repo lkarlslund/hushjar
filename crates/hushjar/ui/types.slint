@@ -106,6 +106,9 @@ export struct SignInForm {
 }
 
 export struct AccountSummary {
+    conflict: string,
+    conflict-token: string,
+    can-keep-local: bool,
     email: string,
     server: string,
     tint: color,

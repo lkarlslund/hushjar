@@ -386,6 +386,10 @@ pub struct Organization {
 
 #[derive(Clone, Debug, Default)]
 pub struct Vault {
+    pub pending_changes: usize,
+    pub conflict: String,
+    pub conflict_token: String,
+    pub can_keep_local: bool,
     pub user_id: String,
     pub email: String,
     pub folders: Vec<Folder>,

@@ -19,6 +19,11 @@ The plan, including a checklist of Bitwarden features, is in
   requests after comparing fingerprint phrases.
 - Unlocking from an encrypted offline copy, with the master password or a
   PIN, then syncing in the background.
+- Saving vault changes locally, including item and folder edits, imports,
+  trash, archive, collection changes and attachments. Sync sends pending
+  changes. They survive a restart. Open the account pane to resolve a sync
+  conflict. Attachments can open offline after you add or download them.
+  Publishing a Send or approving a device login still requires the server.
 - A filterable tree grouped by folders, collections or types, and a details
   pane that switches to editing in place.
 - Viewing and editing logins, cards, identities, notes and SSH keys, with

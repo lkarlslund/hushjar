@@ -31,6 +31,7 @@ pub struct Profile {
     pub tint: [u8; 3],
 }
 
+#[derive(Clone)]
 pub struct Store {
     root: PathBuf,
 }
@@ -141,6 +142,45 @@ impl Store {
 
     pub fn read_cache(&self, id: &str) -> io::Result<Vec<u8>> {
         fs::read(self.account_dir(id)?.join("cache.bin"))
+    }
+
+    pub(crate) fn save_logout_queue(&self, id: &str, sealed: &[u8]) -> io::Result<()> {
+        write_atomic(&self.account_dir(id)?.join("pending.bin"), sealed)
+    }
+    pub(crate) fn logout_queue(&self, id: &str) -> io::Result<Vec<u8>> {
+        fs::read(self.account_dir(id)?.join("pending.bin"))
+    }
+    pub(crate) fn clear_logout_queue(&self, id: &str) -> io::Result<()> {
+        match fs::remove_file(self.account_dir(id)?.join("pending.bin")) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+            other => other,
+        }
+    }
+
+    /// Attachment contents are already encrypted with their vault key. Use
+    /// the encrypted file name as a stable identifier across local/server IDs.
+    fn attachment_path(&self, account: &str, name: &str) -> io::Result<PathBuf> {
+        use sha2::{Digest, Sha256};
+        let dir = self.account_dir(account)?.join("attachments");
+        private_dir(&dir)?;
+        use base64::Engine;
+        Ok(dir.join(
+            base64::engine::general_purpose::URL_SAFE_NO_PAD
+                .encode(Sha256::digest(name.as_bytes())),
+        ))
+    }
+
+    pub(crate) fn write_attachment(
+        &self,
+        account: &str,
+        name: &str,
+        data: &[u8],
+    ) -> io::Result<()> {
+        write_atomic(&self.attachment_path(account, name)?, data)
+    }
+
+    pub(crate) fn read_attachment(&self, account: &str, name: &str) -> io::Result<Vec<u8>> {
+        fs::read(self.attachment_path(account, name)?)
     }
 
     /// Deletes an account's offline copy, which also holds its session
