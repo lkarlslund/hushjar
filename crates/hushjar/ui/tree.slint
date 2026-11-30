@@ -50,8 +50,8 @@ component TreeRowView inherits Rectangle {
                 transform-rotation: root.entry.expanded ? 90deg : 0deg;
                 animate transform-rotation { duration: 120ms; easing: ease-out; }
             }
-            TouchArea {
-                enabled: root.entry.expandable;
+            if root.entry.expandable: TouchArea {
+                Tooltip { text: root.entry.expanded ? @markdown("Collapse") : @markdown("Expand"); }
                 mouse-cursor: pointer;
                 clicked => { root.toggle(); }
             }

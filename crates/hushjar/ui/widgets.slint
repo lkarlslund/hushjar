@@ -31,6 +31,7 @@ export component IconButton inherits Rectangle {
     }
 
     touch := TouchArea {
+        Tooltip { text: @markdown("\{root.label}"); }
         mouse-cursor: pointer;
         clicked => { root.clicked(); }
     }
@@ -313,6 +314,7 @@ export component Stepper inherits Rectangle {
             border-radius: 6px;
             Text { text: "−"; color: Theme.text; font-size: 15px; }
             minus := TouchArea {
+                Tooltip { text: @markdown("Decrease value"); }
                 enabled: root.enabled && root.value > root.minimum;
                 mouse-cursor: pointer;
                 clicked => { root.changed(root.value - 1); }
@@ -332,6 +334,7 @@ export component Stepper inherits Rectangle {
             border-radius: 6px;
             Text { text: "+"; color: Theme.text; font-size: 15px; }
             plus := TouchArea {
+                Tooltip { text: @markdown("Increase value"); }
                 enabled: root.enabled && root.value < root.maximum;
                 mouse-cursor: pointer;
                 clicked => { root.changed(root.value + 1); }
