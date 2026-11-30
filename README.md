@@ -165,6 +165,6 @@ Hushjar is released under the [MIT licence](LICENSE).
 The interface is built with [Slint](https://slint.dev), used under the
 [Slint Royalty-free Desktop, Mobile, and Web Applications License
 2.0](https://github.com/slint-ui/slint/blob/master/LICENSES/LicenseRef-Slint-Royalty-free-2.0.md);
-the settings pane shows its "About Slint" panel. The passphrase word list is
+the About Hushjar dialog shows its "About Slint" panel. The passphrase word list is
 the EFF large word list (CC BY 3.0 US, see
 `crates/hushjar-core/src/wordlist/NOTICE.md`).

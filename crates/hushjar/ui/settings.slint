@@ -1,4 +1,4 @@
-import { ScrollView, LineEdit, AboutSlint } from "std-widgets.slint";
+import { ScrollView, LineEdit, AboutSlint, Button } from "std-widgets.slint";
 import { Theme, Icons } from "theme.slint";
 import { Icon, ActionButton, Avatar, Segmented, Toggle, Picker } from "widgets.slint";
 import { Card, Row, Hint, PaneTitle } from "cards.slint";
@@ -138,6 +138,27 @@ component AccountRow inherits VerticalLayout {
 
 export component SettingsPane inherits Rectangle {
     background: Theme.window;
+
+    about := PopupWindow {
+        width: min(320px, root.width);
+        x: (root.width - self.width) / 2;
+        y: max(0px, (root.height - self.height) / 2);
+        close-policy: close-on-click-outside;
+        Rectangle {
+            background: Theme.surface;
+            border-color: Theme.border;
+            border-width: 1px;
+            border-radius: 8px;
+            VerticalLayout {
+                padding: 16px;
+                spacing: 12px;
+                PaneTitle { icon: @image-url("icons/jar.svg"); text: "About Hushjar"; }
+                Hint { text: "Hushjar " + SettingsData.version + ", MIT licence"; }
+                AboutSlint { max-width: 200px; }
+                Button { text: "Close"; clicked => { about.close(); } }
+            }
+        }
+    }
 
     ScrollView {
         VerticalLayout {
@@ -336,14 +357,9 @@ export component SettingsPane inherits Rectangle {
                 if !SettingsData.desktop-available: Hint { text: "Tray and start-up options are not available on this system."; }
             }
 
-            Hint {
-                text: "Hushjar " + SettingsData.version + ", MIT licence";
-                horizontal-alignment: center;
-            }
-            // Slint's royalty-free licence asks for this in the About section.
             HorizontalLayout {
                 alignment: center;
-                AboutSlint { max-width: 200px; }
+                Button { text: "About Hushjar"; clicked => { about.show(); } }
             }
         }
     }
