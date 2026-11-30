@@ -403,9 +403,10 @@ pub(super) fn wire(w: &AppWindow, state: &Shared) {
         cancel_sign_in(&win, st);
     });
     on!(on_account_sync, |win, st| {
-        if let Shown::Account(account) = st.borrow().shown.clone() {
-            sync_account(&win, st, account);
-        }
+        let Shown::Account(account) = st.borrow().shown else {
+            return;
+        };
+        sync_account(&win, st, account);
     });
     on!(on_account_lock, |win, st| {
         if let Shown::Account(account) = st.borrow().shown.clone() {
