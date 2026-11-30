@@ -174,6 +174,57 @@ mod end_to_end {
     }
 
     #[test]
+    fn rename_existing_login_then_save_and_sync() {
+        let Some(base) = server() else { return };
+        let (store, dir, mut editor) = sign_in_new(
+            &base,
+            Kdf::Pbkdf2 {
+                iterations: 600_000,
+            },
+        );
+        let mut login = sample_items()
+            .into_iter()
+            .find(|i| i.kind == ItemKind::Login)
+            .unwrap();
+        login.notes = "Keep these notes".into();
+        editor.save(&store, &login).unwrap();
+        editor.sync(&store).unwrap();
+
+        let (other_store, other_dir) = temp_store();
+        let mut reader = Session::sign_in(
+            &other_store,
+            Server::parse(&base).unwrap(),
+            &editor.profile.email,
+            PASSWORD,
+            None,
+            None,
+        )
+        .unwrap();
+        let original = reader.vault.items[0].clone();
+        let mut edited = editor.vault.item(&original.id).unwrap().clone();
+        edited.name = "Renamed example login".into();
+        editor.save(&store, &edited).unwrap();
+        assert_eq!(editor.pending_count(), 1);
+        reader.sync(&other_store).unwrap();
+        assert_eq!(reader.vault.item(&original.id).unwrap().name, original.name);
+
+        editor
+            .sync(&store)
+            .expect("Vaultwarden must accept the title-only edit");
+        assert_eq!(editor.pending_count(), 0);
+        reader.sync(&other_store).unwrap();
+        assert_eq!(reader.vault.items.len(), 1);
+        let remote = reader.vault.item(&original.id).unwrap();
+        assert_eq!(remote.name, edited.name);
+        assert_eq!(remote.login, original.login);
+        assert_eq!(remote.notes, original.notes);
+        assert_eq!(remote.fields, original.fields);
+        assert_eq!(remote.password_history, original.password_history);
+        std::fs::remove_dir_all(dir).unwrap();
+        std::fs::remove_dir_all(other_dir).unwrap();
+    }
+
+    #[test]
     fn create_edit_sync_and_unlock_offline() {
         let Some(base) = server() else { return };
         for kdf in [
