@@ -2,6 +2,7 @@ import { ScrollView, LineEdit, AboutSlint, Button } from "std-widgets.slint";
 import { Theme, Icons } from "theme.slint";
 import { Icon, ActionButton, Avatar, Segmented, Toggle, Picker } from "widgets.slint";
 import { Card, Row, Hint, PaneTitle } from "cards.slint";
+import { Platform } from "types.slint";
 
 // One account's unlock options in the settings pane.
 export struct AccountSecurity {
@@ -27,6 +28,8 @@ export global SettingsData {
     in-out property <int> lock-action;
     in-out property <int> clear-after;
     in-out property <int> ssh-default;
+    in-out property <bool> ssh-agent-enabled;
+    in property <bool> agent-running;
     in-out property <bool> tray;
     in-out property <bool> close-to-tray;
     in-out property <bool> start-in-tray;
@@ -276,8 +279,16 @@ export component SettingsPane inherits Rectangle {
                 }
             }
 
-            Card {
+            if Platform.ssh-agent: Card {
                 title: "SSH agent";
+                Row {
+                    label: "Enable SSH agent";
+                    Toggle {
+                        accessible-label: "Enable SSH agent";
+                        checked: SettingsData.ssh-agent-enabled;
+                        toggled => { SettingsData.ssh-agent-enabled = self.checked; SettingsData.changed(); }
+                    }
+                }
                 Hint { text: SettingsData.agent-status; }
                 Row {
                     label: "Ask before a key is used";
@@ -297,12 +308,14 @@ export component SettingsPane inherits Rectangle {
                     alignment: start;
                     ActionButton {
                         text: "Copy SSH_AUTH_SOCK line";
+                        enabled: SettingsData.agent-running;
                         has-icon: true;
                         icon: Icons.copy;
                         clicked => { SettingsData.copy-agent-line(); }
                     }
                     ActionButton {
                         text: "Forget approvals";
+                        enabled: SettingsData.agent-running;
                         clicked => { SettingsData.forget-approvals(); }
                     }
                 }

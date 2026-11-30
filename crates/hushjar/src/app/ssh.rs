@@ -2,6 +2,18 @@
 
 use super::*;
 
+pub(super) fn configured_agent(
+    enabled: bool,
+    bridge: &Arc<Bridge>,
+) -> Result<hushjar_agent::Agent, String> {
+    if !enabled {
+        return Err("disabled in Settings".into());
+    }
+    let path = hushjar_agent::default_socket_path()
+        .ok_or("no SSH agent socket is available on this system")?;
+    hushjar_agent::Agent::start(&path, bridge.clone(), bridge.clone()).map_err(|e| e.to_string())
+}
+
 pub(super) fn ssh_key_id(account: &AccountState, item: &str) -> String {
     format!("{}/{}", account.profile.id, item)
 }
@@ -47,6 +59,11 @@ pub(super) fn update_agent_keys(win: &AppWindow, st: &Shared) {
     let state = st.borrow();
     let mut keys = Vec::new();
     let mut modes = HashMap::new();
+    if state.agent.is_err() {
+        state.bridge.set_keys(keys, modes);
+        win.set_agent_keys(0);
+        return;
+    }
     for account in &state.accounts {
         let Some(vault) = &account.vault else {
             continue;
@@ -114,6 +131,10 @@ pub(super) fn change_ssh_setting(
 }
 
 pub(super) fn show_prompt(win: &AppWindow, st: &Shared, prompt: Prompt) {
+    if st.borrow().agent.is_err() {
+        prompt.answer(false);
+        return;
+    }
     st.borrow_mut().prompts.push_back(prompt);
     render_prompt(win, st);
     crate::platform::request_attention(win);

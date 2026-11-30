@@ -409,17 +409,13 @@ impl App {
                 });
             });
         }));
-        let agent = match hushjar_agent::default_socket_path() {
-            Some(path) => hushjar_agent::Agent::start(&path, bridge.clone(), bridge.clone())
-                .map_err(|e| e.to_string()),
-            None => Err("the SSH agent is not available on this system yet".into()),
-        };
+        let prefs = Prefs::from_settings(&store.read_settings());
+        let agent = ssh::configured_agent(prefs.ssh_agent_enabled, &bridge);
         let ssh_settings = load_ssh_settings(&store);
         let system_auth = sysunlock::load_enabled(&store);
         for a in &mut accounts {
             a.unlock.system_auth = system_auth.contains(&a.profile.id);
         }
-        let prefs = Prefs::from_settings(&store.read_settings());
         let generator = Generator::from_settings(&store.read_settings());
         let state: Shared = Rc::new(RefCell::new(State {
             store,

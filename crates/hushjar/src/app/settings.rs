@@ -42,6 +42,8 @@ pub(super) fn render_settings(win: &AppWindow, st: &Shared) {
     data.set_lock_action(i32::from(p.lock_action == LockAction::LogOut));
     data.set_clear_after(p.clear_after as i32);
     data.set_ssh_default(i32::from(p.ssh_default == AskMode::EveryTime));
+    data.set_ssh_agent_enabled(p.ssh_agent_enabled);
+    data.set_agent_running(state.agent.is_ok());
     data.set_tray(p.tray);
     data.set_close_to_tray(p.close_to_tray);
     data.set_start_in_tray(p.start_in_tray);
@@ -99,6 +101,14 @@ fn settings_changed(win: &AppWindow, st: &Shared) {
     let start_on_login = data.get_start_on_login();
     {
         let mut state = st.borrow_mut();
+        if state.prefs.ssh_agent_enabled != data.get_ssh_agent_enabled() {
+            state.prefs.ssh_agent_enabled = data.get_ssh_agent_enabled();
+            for prompt in state.prompts.drain(..) {
+                prompt.answer(false);
+            }
+            state.agent = ssh::configured_agent(state.prefs.ssh_agent_enabled, &state.bridge);
+            win.set_agent_running(state.agent.is_ok());
+        }
         let p = &mut state.prefs;
         p.theme = match data.get_theme() {
             1 => ThemeChoice::Light,
@@ -132,6 +142,7 @@ fn settings_changed(win: &AppWindow, st: &Shared) {
     }
     apply_prefs(win, st);
     update_agent_keys(win, st);
+    render_prompt(win, st);
     render_settings(win, st);
 }
 

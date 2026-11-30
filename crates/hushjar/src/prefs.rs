@@ -56,6 +56,7 @@ pub struct Prefs {
     pub clear_after: usize,
     /// The approval setting for SSH keys that have none of their own.
     pub ssh_default: AskMode,
+    pub ssh_agent_enabled: bool,
     pub tray: bool,
     pub close_to_tray: bool,
     pub start_in_tray: bool,
@@ -71,6 +72,7 @@ impl Default for Prefs {
             lock_action: LockAction::Lock,
             clear_after: 2,
             ssh_default: AskMode::FirstTime,
+            ssh_agent_enabled: true,
             tray: false,
             close_to_tray: false,
             start_in_tray: false,
@@ -112,6 +114,7 @@ impl Prefs {
             },
             clear_after: index("clear_after", d.clear_after, CLEAR_AFTER.len()),
             ssh_default: AskMode::parse(text("ssh_default")),
+            ssh_agent_enabled: flag("ssh_agent_enabled", d.ssh_agent_enabled),
             tray: flag("tray", d.tray),
             close_to_tray: flag("close_to_tray", d.close_to_tray),
             start_in_tray: flag("start_in_tray", d.start_in_tray),
@@ -138,6 +141,7 @@ impl Prefs {
             },
             "clear_after": self.clear_after,
             "ssh_default": self.ssh_default.as_str(),
+            "ssh_agent_enabled": self.ssh_agent_enabled,
             "tray": self.tray,
             "close_to_tray": self.close_to_tray,
             "start_in_tray": self.start_in_tray,
@@ -169,6 +173,7 @@ mod tests {
             lock_action: LockAction::LogOut,
             clear_after: 6,
             ssh_default: AskMode::EveryTime,
+            ssh_agent_enabled: false,
             tray: true,
             ..Prefs::default()
         };
