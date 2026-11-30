@@ -564,6 +564,38 @@ impl Client {
         if status == 404 || status == 405 {
             return ApiError::NotFound;
         }
+        if status == 422 {
+            let validation = field(body, "validationErrors")
+                .or_else(|| field(body, "errors"))
+                .and_then(Value::as_object)
+                .and_then(|errors| {
+                    errors.iter().find_map(|(key, messages)| {
+                        let detail = messages
+                            .as_array()?
+                            .iter()
+                            .filter_map(Value::as_str)
+                            .find(|s| !s.trim().is_empty())?;
+                        Some(format!("{key}: {detail}"))
+                    })
+                });
+            let detail = validation.or_else(|| {
+                [
+                    field_str(body, "message"),
+                    field(body, "error").and_then(|e| field_str(e, "description")),
+                    field_str(body, "title"),
+                ]
+                .into_iter()
+                .flatten()
+                .find(|s| !s.trim().is_empty())
+                .map(str::to_owned)
+            });
+            return ApiError::Rejected(format!(
+                "Server rejected the request (HTTP 422): {}",
+                detail
+                    .as_deref()
+                    .unwrap_or("no validation details provided")
+            ));
+        }
         // Vaultwarden sends an empty error_description beside the message.
         let message = [
             field_str(body, "error_description"),
@@ -1456,6 +1488,14 @@ mod tests {
 
     /// A request seen by the mock server: request line, headers, body.
     type Seen = (String, Vec<(String, String)>, Vec<u8>);
+
+    #[test]
+    fn unprocessable_requests_show_the_validation_field() {
+        let body = json!({"errors":{"Login.Uris":["Invalid value"]}});
+        assert!(
+            matches!(Client::rejection(422,&body),ApiError::Rejected(m) if m.contains("HTTP 422") && m.contains("Login.Uris: Invalid value"))
+        );
+    }
 
     /// A tiny HTTP server that answers every request with `status` and
     /// returns what it received: (request line, headers, body).

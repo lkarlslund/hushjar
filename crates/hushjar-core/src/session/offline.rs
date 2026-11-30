@@ -28,8 +28,6 @@ pub(super) struct Change {
     pub body: Value,
     #[serde(default)]
     attempted: bool,
-    #[serde(default)]
-    rejection: Option<String>,
 }
 
 impl Change {
@@ -41,7 +39,6 @@ impl Change {
             after,
             body,
             attempted: false,
-            rejection: None,
         }
     }
 
@@ -124,10 +121,30 @@ impl Session {
         self.vault.pending_changes = self.pending.len();
     }
 
-    pub(super) fn queue(&mut self, store: &Store, change: Change) -> Result<(), SessionError> {
+    pub(super) fn queue(&mut self, store: &Store, mut change: Change) -> Result<(), SessionError> {
+        // Correct an unsent item in place, keeping its original server revision.
+        // Never replace a request whose outcome is still unknown.
+        let replacement = self.pending.last().is_some_and(|last| {
+            last.action == Action::Save
+                && change.action == Action::Save
+                && last.id == change.id
+                && !last.attempted
+                && change.before == last.after
+        });
+        let previous = if replacement {
+            self.pending.pop()
+        } else {
+            None
+        };
+        if let Some(old) = &previous {
+            change.before = old.before.clone();
+        }
         self.pending.push(change);
         if let Err(error) = self.persist(store) {
             self.pending.pop();
+            if let Some(old) = previous {
+                self.pending.push(old);
+            }
             return Err(error);
         }
         self.conflict = None;
@@ -241,16 +258,15 @@ impl Session {
             } else {
                 let uncertain = change.attempted
                     && (change.before.is_null() || change.action == Action::AddFile);
-                if uncertain
-                    || change.rejection.is_some()
-                    || !change.before.is_null()
-                        && (current.is_none()
-                            || field(current.unwrap(), "revisionDate")
-                                != field(&change.before, "revisionDate")
+                let diverged = !change.before.is_null()
+                    && current.is_none_or(|row| {
+                        field(row, "revisionDate") != field(&change.before, "revisionDate")
                             || (change.table() == "folders"
-                                && field(current.unwrap(), "name")
-                                    != field(&change.before, "name")))
-                {
+                                && field(row, "name") != field(&change.before, "name"))
+                    });
+                // A definite rejection did not change the server record. Retry on
+                // the next sync, including rejections saved by older versions.
+                if uncertain || diverged {
                     let remote_row = current.cloned().unwrap_or_default();
                     let name = if change.table() == "folders" {
                         self.vault
@@ -269,9 +285,7 @@ impl Session {
                     } else {
                         current.map(|v| vault::decrypt_item(v, &self.keys).name.clone())
                     };
-                    let reason = if let Some(reason) = change.rejection.as_deref() {
-                        reason
-                    } else if uncertain {
+                    let reason = if uncertain {
                         "The server did not confirm this write. Retrying may create a duplicate."
                     } else {
                         "The record changed on another device."
@@ -283,8 +297,7 @@ impl Session {
                     let token = uuid::Uuid::new_v4().to_string();
                     self.vault.conflict = message.clone();
                     self.vault.conflict_token = token.clone();
-                    self.vault.can_keep_local = ((uncertain || change.rejection.is_some())
-                        && change.before.is_null())
+                    self.vault.can_keep_local = (uncertain && change.before.is_null())
                         || !remote_row.is_null()
                             && field(&remote_row, "key") == field(&change.before, "key")
                             && field(&remote_row, "organizationId")
@@ -303,17 +316,7 @@ impl Session {
                             | SessionError::SaveUncertain
                     ) {
                         self.pending[0].attempted = false;
-                        if matches!(
-                            e,
-                            SessionError::Api(ApiError::Rejected(_) | ApiError::NotFound)
-                                | SessionError::ArchiveUnsupported
-                        ) {
-                            self.pending[0].rejection = Some(e.to_string());
-                        }
                         self.persist(store)?;
-                        if self.pending[0].rejection.is_some() {
-                            continue;
-                        }
                     }
                     return Err(e);
                 }
@@ -435,7 +438,6 @@ impl Session {
         if keep_local {
             self.pending[0].before = remote.clone();
             self.pending[0].attempted = false;
-            self.pending[0].rejection = None;
             self.pending[0].body["lastKnownRevisionDate"] = remote["revisionDate"].clone();
             if change.action == Action::Share {
                 self.pending[0].body["cipher"]["lastKnownRevisionDate"] =
