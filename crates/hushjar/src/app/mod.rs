@@ -491,10 +491,7 @@ impl App {
             .first()
             .map(|a| a.profile.id.clone());
         match first {
-            Some(key) => {
-                select(&app.window, &state, &key);
-                app.window.set_unlock_focus_request(1);
-            }
+            Some(key) => select(&app.window, &state, &key),
             None => show_sign_in(&app.window, &state),
         }
         update_sync_text(&app.window, &state);

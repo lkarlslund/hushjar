@@ -39,6 +39,28 @@ fn press(win: &AppWindow, label: &str) {
 }
 
 #[test]
+fn startup_unlock_accepts_typing_without_a_click() {
+    use slint::platform::{Key, WindowEvent};
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    let win = window(1180.0);
+    let submitted = Rc::new(RefCell::new(String::new()));
+    let received = submitted.clone();
+    win.on_unlock(move |text| *received.borrow_mut() = text.to_string());
+    win.set_mode(crate::PaneMode::Locked);
+    win.show().unwrap();
+    assert!(count(&win, "Unlock") > 0);
+    for text in [slint::SharedString::from("x"), Key::Return.into()] {
+        win.window()
+            .dispatch_event(WindowEvent::KeyPressed { text: text.clone() });
+        win.window()
+            .dispatch_event(WindowEvent::KeyReleased { text });
+    }
+    assert_eq!(&*submitted.borrow(), "x");
+}
+
+#[test]
 fn narrow_windows_are_compact() {
     assert!(window(400.0).get_compact());
     assert!(window(639.0).get_compact());

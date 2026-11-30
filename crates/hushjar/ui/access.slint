@@ -54,6 +54,7 @@ export component PinUnlockForm inherits VerticalLayout {
         alignment: center;
         spacing: 8px;
         pin-field := LineEdit {
+            init => { self.focus(); }
             property <int> request: root.focus-request;
             changed request => { self.focus(); }
             width: 200px;

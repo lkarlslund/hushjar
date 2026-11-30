@@ -382,6 +382,7 @@ export component DetailsPane inherits Rectangle {
             alignment: center;
             spacing: 8px;
             unlock-field := LineEdit {
+                init => { self.focus(); }
                 property <int> focus-request: root.unlock-focus-request;
                 changed focus-request => { self.focus(); }
                 width: 260px;
