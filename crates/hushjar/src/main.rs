@@ -8,8 +8,26 @@
 /// so desktops can match it to its desktop entry, icon and window rules.
 #[cfg(not(target_os = "android"))]
 fn select_backend() -> Result<(), slint::PlatformError> {
-    slint::BackendSelector::new()
-        .backend_name("winit".into())
+    let backend = slint::BackendSelector::new().backend_name("winit".into());
+    #[cfg(target_os = "linux")]
+    let backend = {
+        use slint::winit_030::winit::{
+            event_loop::EventLoop,
+            platform::{wayland::EventLoopBuilderExtWayland, x11::EventLoopBuilderExtX11},
+        };
+        let mut builder = EventLoop::with_user_event();
+        match std::env::var("XDG_SESSION_TYPE").as_deref() {
+            Ok("wayland") => {
+                builder.with_wayland();
+            }
+            Ok("x11") => {
+                builder.with_x11();
+            }
+            _ => {} // Let winit detect the available display.
+        }
+        backend.with_winit_event_loop_builder(builder)
+    };
+    backend
         .with_winit_window_attributes_hook(|attributes| {
             #[cfg(all(unix, not(target_os = "macos")))]
             let attributes =
