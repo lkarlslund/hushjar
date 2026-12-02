@@ -314,6 +314,8 @@ mod imp {
 }
 
 #[cfg(windows)]
+// The Credential Manager is only reachable through its C API.
+#[allow(unsafe_code)]
 mod imp {
     //! The Windows Credential Manager: generic credentials, kept on this
     //! machine only and encrypted for the user by Windows (DPAPI).
@@ -405,6 +407,8 @@ mod imp {
 }
 
 #[cfg(target_os = "macos")]
+// The Keychain is only reachable through the Security framework's C API.
+#[allow(unsafe_code)]
 mod imp {
     //! The login Keychain: generic passwords filed under the app ID. The
     //! Keychain may ask the user to allow access, for example after an
