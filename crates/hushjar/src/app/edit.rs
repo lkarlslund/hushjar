@@ -201,6 +201,9 @@ pub(super) fn run_pending(win: &AppWindow, st: &Shared) {
     match pending {
         Some(Pending::Select(key)) => select(win, st, &key),
         Some(Pending::LockAll) => lock_all(win, st),
+        Some(Pending::Quit) => {
+            let _ = slint::quit_event_loop();
+        }
         Some(Pending::NewItem) => {
             new_item(win, st);
         }

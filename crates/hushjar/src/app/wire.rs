@@ -495,6 +495,16 @@ pub(super) fn wire(w: &AppWindow, state: &Shared) {
         lock_all(&win, st);
         toast(&win, st, "Locked every account");
     });
+    // Ctrl+Q quits, as the tray's Quit does, once an edit is saved or
+    // discarded.
+    on!(on_quit, |win, st| {
+        if st.borrow().draft.as_ref().is_some_and(Draft::dirty) {
+            st.borrow_mut().pending = Some(Pending::Quit);
+            win.set_leave_pending(true);
+            return;
+        }
+        let _ = slint::quit_event_loop();
+    });
     on!(on_ssh_answer, |win, st, allow: bool| {
         let prompt = st.borrow_mut().prompts.pop_front();
         if let Some(prompt) = prompt {

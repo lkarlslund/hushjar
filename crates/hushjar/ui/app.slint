@@ -330,6 +330,7 @@ export component AppWindow inherits Window {
     callback open-sends();
     callback open-transfer();
     callback lock-all();
+    callback quit();
 
     public function focus-tree() {
         tree.focus-tree();
@@ -371,6 +372,7 @@ export component AppWindow inherits Window {
         KeyBinding { keys: @keys(Control + S); activated => { root.save(); } }
         KeyBinding { keys: @keys(Control + N); activated => { root.open-details(); root.new-item(); } }
         KeyBinding { keys: @keys(Control + L); activated => { root.lock-all(); } }
+        KeyBinding { keys: @keys(Control + Q); activated => { root.quit(); } }
         KeyBinding { keys: @keys(Control + R); activated => { root.sync(); } }
         KeyBinding { keys: @keys(Control + G); activated => { root.open-details(); root.open-generator(); } }
         KeyBinding { keys: @keys(Control + U); activated => { root.copy-shortcut("username"); } }

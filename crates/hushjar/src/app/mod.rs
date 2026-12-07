@@ -101,6 +101,7 @@ impl Draft {
 enum Pending {
     Select(String),
     LockAll,
+    Quit,
     NewItem,
     Settings,
     Generator,

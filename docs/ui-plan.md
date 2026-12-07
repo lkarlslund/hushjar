@@ -224,6 +224,7 @@ also opens as a small popup from the Generate button on hidden fields.
 | Ctrl+T | Copy verification code |
 | Ctrl+G | Open the generator |
 | Ctrl+L | Lock all accounts |
+| Ctrl+Q | Quit (asks first about unsaved changes) |
 | Ctrl+R | Sync all unlocked accounts |
 | Ctrl+B | Show or hide the left pane |
 
