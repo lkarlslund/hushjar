@@ -34,6 +34,10 @@ export struct TreeRow {
     locked: bool,
     tint: color,
     initials: string,
+    // Can be dragged onto a folder: an item that can be changed, or a folder.
+    draggable: bool,
+    // Takes drops: a folder or "No folder".
+    drop-target: bool,
 }
 
 export enum FieldKind { text, secret, url, totp, multiline, boolean, info }

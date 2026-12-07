@@ -276,12 +276,21 @@ export component RepromptRow inherits HorizontalLayout {
             toggled => { ItemExtras.set-reprompt(self.checked); }
         }
     }
-    Text {
-        text: "Ask for the master password before showing hidden values";
-        vertical-alignment: center;
-        wrap: word-wrap;
+    VerticalLayout {
+        alignment: center;
         horizontal-stretch: 1;
-        color: Theme.text;
+        spacing: 2px;
+        Text {
+            text: "Master password re-prompt";
+            wrap: word-wrap;
+            color: Theme.text;
+        }
+        Text {
+            text: "Ask for the master password before this item's password or other hidden fields are shown or copied. Bitwarden's other apps honour it too.";
+            wrap: word-wrap;
+            font-size: Theme.small;
+            color: Theme.muted;
+        }
     }
 }
 

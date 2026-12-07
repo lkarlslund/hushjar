@@ -347,17 +347,17 @@ impl State {
 }
 
 /// The folder behind a tree row, for rename and delete.
-struct FolderTarget {
-    account: usize,
+pub(super) struct FolderTarget {
+    pub account: usize,
     /// The full name, with `/` between nested parts.
-    path: String,
+    pub path: String,
     /// `None` for a parent that exists only through nested names.
-    id: Option<String>,
-    nested: bool,
-    items: usize,
+    pub id: Option<String>,
+    pub nested: bool,
+    pub items: usize,
 }
 
-fn folder_target(state: &State, key: &str) -> Option<FolderTarget> {
+pub(super) fn folder_target(state: &State, key: &str) -> Option<FolderTarget> {
     let row = state.row(key)?;
     let a = state.accounts.get(row.account)?;
     let path = key
@@ -1134,22 +1134,32 @@ fn rename_folder(win: &AppWindow, st: &Shared, name: &str) {
         toast(win, st, "Give the folder a name");
         return;
     }
+    let Shown::Group(key) = st.borrow().shown.clone() else {
+        return;
+    };
+    if !rename_folder_at(st, &key, &new, true) {
+        win.global::<ItemExtras>().set_folder_mode(0);
+        return;
+    }
+    render_extras(win, st);
+}
+
+/// Gives the folder row `key` the full name `new` (with `/` between nested
+/// parts), moving everything under it along. With `show`, the folder is
+/// shown again under its new name once the change is saved. Returns false
+/// when there is nothing to change.
+pub(super) fn rename_folder_at(st: &Shared, key: &str, new: &str, show: bool) -> bool {
     let command = {
         let mut state = st.borrow_mut();
-        let Shown::Group(key) = state.shown.clone() else {
-            return;
-        };
-        let Some(t) = folder_target(&state, &key) else {
-            return;
+        let Some(t) = folder_target(&state, key) else {
+            return false;
         };
         if new == t.path {
-            drop(state);
-            win.global::<ItemExtras>().set_folder_mode(0);
-            return;
+            return false;
         }
         let profile = state.accounts[t.account].profile.id.clone();
         let new_key = format!("{profile}/f/{new}");
-        if state.expanded.contains(&key) {
+        if state.expanded.contains(key) {
             state.expanded.insert(new_key.clone());
         }
         // Open the folders it now sits in, so it can be shown afterwards.
@@ -1163,18 +1173,26 @@ fn rename_folder(win: &AppWindow, st: &Shared, name: &str) {
                 state.expanded.insert(format!("{profile}/f/{prefix}"));
             }
         }
-        state.extras.folder_after = Some(new_key);
-        state.extras.folder_busy = true;
+        if show {
+            state.extras.folder_after = Some(new_key);
+            state.extras.folder_busy = true;
+        }
         // A parent with nested folders (or one that exists only through
         // them) is renamed with everything under it.
         let command = match t.id {
-            Some(id) if !t.nested => Command::RenameFolder { id, name: new },
-            _ => Command::RenameFolderTree { old: t.path, new },
+            Some(id) if !t.nested => Command::RenameFolder {
+                id,
+                name: new.to_string(),
+            },
+            _ => Command::RenameFolderTree {
+                old: t.path,
+                new: new.to_string(),
+            },
         };
         (t.account, command)
     };
     send(st, command.0, command.1);
-    render_extras(win, st);
+    true
 }
 
 fn delete_folder(win: &AppWindow, st: &Shared) {

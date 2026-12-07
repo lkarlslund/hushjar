@@ -65,6 +65,8 @@ pub(super) fn refresh_tree(win: &AppWindow, st: &Shared) {
             locked: r.locked,
             tint: color(views[r.account].tint),
             initials: s(&views[r.account].initials),
+            draggable: dragdrop::draggable(&st, r),
+            drop_target: dragdrop::drop_target(&st, r),
         })
         .collect();
     st.rows_model.set_vec(rows);

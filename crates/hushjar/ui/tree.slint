@@ -3,6 +3,15 @@ import { Theme, Icons } from "theme.slint";
 import { Icon, IconButton, Avatar, Segmented } from "widgets.slint";
 import { TreeRow, RowKind, RowIcon } from "types.slint";
 
+// Dragging rows onto folders. The payload is opaque to Slint, so the app
+// makes it from a row's key and decides which drops are allowed.
+export global TreeDrag {
+    pure callback payload(string) -> data-transfer;
+    // Whether the dragged row may be dropped on the row with this key.
+    pure callback accepts(string, data-transfer) -> bool;
+    callback dropped(string, data-transfer);
+}
+
 component TreeRowView inherits Rectangle {
     in property <TreeRow> entry;
     in property <bool> selected;
@@ -29,10 +38,37 @@ component TreeRowView inherits Rectangle {
             : touch.has-hover ? Theme.hover : transparent;
     }
 
-    touch := TouchArea {
-        mouse-cursor: pointer;
-        clicked => { root.clicked(); }
-        double-clicked => { root.activated(); }
+    // A drop target lights up while something it accepts hovers over it.
+    if root.entry.drop-target: Rectangle {
+        x: 4px;
+        width: parent.width - 8px;
+        border-radius: 6px;
+        background: drop.has-drag ? Theme.honey.with-alpha(0.25) : transparent;
+        border-width: drop.has-drag ? 1px : 0px;
+        border-color: Theme.honey;
+    }
+
+    DragArea {
+        enabled: root.entry.draggable;
+        allow-move: true;
+        data: root.entry.draggable ? TreeDrag.payload(root.entry.key) : TreeDrag.payload("");
+
+        touch := TouchArea {
+            mouse-cursor: pointer;
+            clicked => { root.clicked(); }
+            double-clicked => { root.activated(); }
+        }
+    }
+
+    drop := DropArea {
+        enabled: root.entry.drop-target;
+        can-drop(event) => {
+            return TreeDrag.accepts(root.entry.key, event.data) ? DragAction.move : DragAction.none;
+        }
+        dropped(event) => {
+            TreeDrag.dropped(root.entry.key, event.data);
+            return DragAction.move;
+        }
     }
 
     HorizontalLayout {

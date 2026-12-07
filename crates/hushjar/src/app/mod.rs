@@ -23,6 +23,7 @@ use crate::prefs::{LockAction, Prefs};
 use crate::sshagent::{AskMode, Bridge, Prompt};
 use crate::tree::{self, GroupBy, Row};
 use crate::worker::{Command, Event, Worker};
+mod dragdrop;
 mod edit;
 mod events;
 mod extras;
@@ -471,6 +472,7 @@ impl App {
         wire_access(&app.window, &state);
         wire_transfer(&app.window, &state);
         wire_extras(&app.window, &state);
+        dragdrop::wire_drag(&app.window, &state);
         {
             let st = state.clone();
             app.window
