@@ -406,6 +406,14 @@ impl Ctx<'_> {
                 false,
             );
         }
+        // Items with a verification code, whatever their type.
+        let key = format!("{}/t/totp", a.id);
+        let items = self.leaves(&key, &a.email, self.active().filter(|i| i.has_totp()));
+        self.push_group(
+            out,
+            Node::group(self.index, key, RowIcon::Totp, "TOTP", &a.email, items),
+            false,
+        );
     }
 }
 
@@ -608,7 +616,9 @@ mod tests {
         let typed: usize = tree
             .rows
             .iter()
-            .filter(|r| r.key.starts_with("p/t/") && r.kind == RowKind::Group)
+            .filter(|r| {
+                r.key.starts_with("p/t/") && r.key != "p/t/totp" && r.kind == RowKind::Group
+            })
             .map(|r| r.count)
             .sum();
         let active = accounts[0]
@@ -617,5 +627,31 @@ mod tests {
             .filter(|i| !i.deleted && !i.archived)
             .count();
         assert_eq!(typed, active);
+    }
+
+    #[test]
+    fn totp_lists_items_with_a_verification_code() {
+        let accounts = sample();
+        let expanded = all_expanded(&accounts, GroupBy::Types);
+        let tree = build(&accounts, GroupBy::Types, &expanded, "");
+        let group = tree.rows.iter().find(|r| r.key == "p/t/totp").unwrap();
+        let with_code = accounts[0]
+            .items
+            .iter()
+            .filter(|i| !i.deleted && !i.archived && i.has_totp())
+            .count();
+        assert!(with_code > 0);
+        assert_eq!(group.count, with_code);
+        assert_eq!(group.label, "TOTP");
+        // It comes after the type groups.
+        let last_type = tree
+            .rows
+            .iter()
+            .rposition(|r| {
+                r.key.starts_with("p/t/") && r.key != "p/t/totp" && r.kind == RowKind::Group
+            })
+            .unwrap();
+        let totp = tree.rows.iter().position(|r| r.key == "p/t/totp").unwrap();
+        assert!(totp > last_type);
     }
 }

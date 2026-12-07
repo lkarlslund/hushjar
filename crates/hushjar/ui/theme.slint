@@ -46,6 +46,7 @@ export global Theme {
 export global Icons {
     out property <image> chevron-right: @image-url("icons/chevron-right.svg");
     out property <image> search: @image-url("icons/search.svg");
+    out property <image> timer: @image-url("icons/timer.svg");
     out property <image> close: @image-url("icons/close.svg");
     out property <image> star: @image-url("icons/star.svg");
     out property <image> star-filled: @image-url("icons/star-filled.svg");
@@ -92,6 +93,7 @@ export global Icons {
         if (icon == RowIcon.identity) { return identity; }
         if (icon == RowIcon.note) { return note; }
         if (icon == RowIcon.ssh-key) { return terminal; }
+        if (icon == RowIcon.totp) { return timer; }
         if (icon == RowIcon.archive) { return archive; }
         if (icon == RowIcon.trash) { return trash; }
         return folder;

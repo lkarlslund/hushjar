@@ -297,6 +297,14 @@ impl Item {
         }
     }
 
+    /// Whether the item has a verification code (TOTP) set up.
+    pub fn has_totp(&self) -> bool {
+        self.sections
+            .iter()
+            .flat_map(|s| &s.fields)
+            .any(|f| f.kind == FieldKind::Totp && !f.value.trim().is_empty())
+    }
+
     pub fn field_at(&self, path: FieldPath) -> Option<&Field> {
         self.sections
             .iter()

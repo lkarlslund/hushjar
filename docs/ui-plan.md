@@ -299,7 +299,7 @@ also opens as a small popup from the Generate button on hidden fields.
 | Feature | Phase |
 | --- | --- |
 | Search | M0 |
-| Filters: all, favourites, types, folders, collections, my vault or organisation, archive, trash | M0 |
+| Filters: all, favourites, types (and items with a TOTP), folders, collections, my vault or organisation, archive, trash | M0 |
 | Copy username, password, code, card number, security code, any field | M1 |
 | Open website in the browser | M1 |
 | Website icons (favicons), with an option to turn them off | M2 |
