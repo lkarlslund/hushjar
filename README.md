@@ -7,6 +7,8 @@ x86_64 and arm64; the Windows and macOS builds have not been tried by hand
 yet. An early Android build runs in the emulator. It replaces VaultGoblin, an
 earlier Go and Wails client.
 
+![Hushjar showing a card item from a demo vault, with the folder tree on the left](docs/screenshot.png)
+
 The plan, including a checklist of Bitwarden features, is in
 [docs/ui-plan.md](docs/ui-plan.md).
 
