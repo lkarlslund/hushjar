@@ -283,6 +283,7 @@ export component AppWindow inherits Window {
     callback expand-selection();
     callback collapse-selection();
     callback activate-selection();
+    callback delete-selection();
     callback add-account();
 
     callback copy-field(int, int);
@@ -439,6 +440,7 @@ export component AppWindow inherits Window {
                     expand-selection => { root.expand-selection(); }
                     collapse-selection => { root.collapse-selection(); }
                     activate-selection => { root.activate-selection(); }
+                    delete-selection => { root.delete-selection(); }
                     add-account => { root.open-details(); root.add-account(); }
                 }
 

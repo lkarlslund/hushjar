@@ -167,6 +167,7 @@ export component VaultTree inherits Rectangle {
     callback expand-selection();
     callback collapse-selection();
     callback activate-selection();
+    callback delete-selection();
     callback add-account();
 
     public function focus-filter() {
@@ -305,6 +306,7 @@ export component VaultTree inherits Rectangle {
                 if (event.text == Key.End) { root.move-selection(100000); return accept; }
                 if (event.text == Key.PageUp) { root.move-selection(-10); return accept; }
                 if (event.text == Key.PageDown) { root.move-selection(10); return accept; }
+                if (event.text == Key.Delete) { root.delete-selection(); return accept; }
                 return reject;
             }
 

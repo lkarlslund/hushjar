@@ -123,6 +123,34 @@ pub(super) fn wire(w: &AppWindow, state: &Shared) {
             activate(&win, st, &key);
         }
     });
+    // Delete in the tree does what the trash button of the shown item or
+    // folder does, except that it never deletes permanently.
+    on!(on_delete_selection, |win, st| {
+        let state = st.borrow();
+        if state.draft.is_some() {
+            return;
+        }
+        match state.shown.clone() {
+            Shown::Item { account, id } => {
+                let unlocked = state.accounts[account].vault.is_some();
+                let trashable = state
+                    .item(account, &id)
+                    .is_some_and(|i| i.editable && !i.deleted);
+                drop(state);
+                if unlocked && trashable {
+                    win.invoke_delete_item();
+                }
+            }
+            Shown::Group(_) => {
+                drop(state);
+                let extras = win.global::<crate::ItemExtras>();
+                if extras.get_folder_actions() && extras.get_folder_can_delete() {
+                    extras.set_folder_mode(2);
+                }
+            }
+            _ => {}
+        }
+    });
     on!(on_add_account, |win, st| {
         show_sign_in(&win, st);
     });

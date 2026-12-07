@@ -225,6 +225,7 @@ also opens as a small popup from the Generate button on hidden fields.
 | Ctrl+G | Open the generator |
 | Ctrl+L | Lock all accounts |
 | Ctrl+Q | Quit (asks first about unsaved changes) |
+| Delete | In the list: move the item to the trash, or ask to delete the folder |
 | Ctrl+R | Sync all unlocked accounts |
 | Ctrl+B | Show or hide the left pane |
 
