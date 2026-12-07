@@ -32,6 +32,7 @@ export global SettingsData {
     in property <bool> agent-running;
     in-out property <bool> tray;
     in-out property <bool> close-to-tray;
+    in-out property <bool> website-icons;
     in-out property <bool> start-in-tray;
     in-out property <bool> start-on-login;
     // For the next PIN set: keep it in memory only, so the master password
@@ -284,6 +285,17 @@ export component SettingsPane inherits Rectangle {
                         current: SettingsData.theme;
                         picked(index) => {
                             SettingsData.theme = index;
+                            SettingsData.changed();
+                        }
+                    }
+                }
+                Row {
+                    label: "Show website icons";
+                    tip: "Icons come from each account's server, which then sees the websites of your logins.";
+                    Toggle {
+                        checked: SettingsData.website-icons;
+                        toggled => {
+                            SettingsData.website-icons = self.checked;
                             SettingsData.changed();
                         }
                     }

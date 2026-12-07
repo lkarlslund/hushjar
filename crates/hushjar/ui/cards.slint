@@ -46,6 +46,8 @@ export component Card inherits Rectangle {
 export component Row inherits HorizontalLayout {
     in property <string> label;
     in property <string> hint;
+    // Shown when hovering the label.
+    in property <string> tip;
     spacing: 12px;
 
     VerticalLayout {
@@ -55,6 +57,9 @@ export component Row inherits HorizontalLayout {
             text: root.label;
             color: Theme.text;
             wrap: word-wrap;
+            if root.tip != "": TouchArea {
+                Tooltip { text: @markdown("\{root.tip}"); }
+            }
         }
         if root.hint != "": Text {
             text: root.hint;

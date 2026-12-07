@@ -38,6 +38,8 @@ export struct TreeRow {
     draggable: bool,
     // Takes drops: a folder or "No folder".
     drop-target: bool,
+    // The login's website icon, when there is one (empty otherwise).
+    favicon: image,
 }
 
 export enum FieldKind { text, secret, url, totp, multiline, boolean, info }
@@ -68,6 +70,7 @@ export struct ItemHeader {
     deleted: bool,
     is-new: bool,
     editable: bool,
+    favicon: image,
 }
 
 export struct AccountBadge {

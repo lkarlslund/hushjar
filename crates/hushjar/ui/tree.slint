@@ -103,9 +103,15 @@ component TreeRowView inherits Rectangle {
         }
         if root.entry.kind != RowKind.account: VerticalLayout {
             alignment: center;
-            Icon {
+            if root.entry.favicon.width == 0: Icon {
                 source: Icons.for-row(root.entry.icon);
                 tint: root.entry.kind == RowKind.item ? Theme.type-color(root.entry.icon) : root.entry.icon == RowIcon.favorites ? Theme.honey : Theme.muted;
+            }
+            if root.entry.favicon.width > 0: Image {
+                source: root.entry.favicon;
+                width: 16px;
+                height: 16px;
+                image-fit: contain;
             }
         }
 

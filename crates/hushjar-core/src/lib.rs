@@ -8,6 +8,7 @@ pub mod crypto;
 pub mod exchange;
 pub mod fingerprint;
 pub mod generator;
+pub mod icons;
 pub mod keyring;
 pub mod notifications;
 pub mod policy;

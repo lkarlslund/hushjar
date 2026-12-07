@@ -46,6 +46,7 @@ pub(super) fn render_settings(win: &AppWindow, st: &Shared) {
     data.set_agent_running(state.agent.is_ok());
     data.set_tray(p.tray);
     data.set_close_to_tray(p.close_to_tray);
+    data.set_website_icons(p.website_icons);
     data.set_start_in_tray(p.start_in_tray);
     data.set_start_on_login(state.desktop.start_on_login());
     data.set_desktop_available(state.desktop.available());
@@ -135,6 +136,7 @@ fn settings_changed(win: &AppWindow, st: &Shared) {
         p.tray = data.get_tray();
         p.close_to_tray = p.tray && data.get_close_to_tray();
         p.start_in_tray = p.tray && data.get_start_in_tray();
+        p.website_icons = data.get_website_icons();
         let mut settings = state.store.read_settings();
         state.prefs.store_into(&mut settings);
         let _ = state.store.write_settings(&settings);
@@ -147,6 +149,10 @@ fn settings_changed(win: &AppWindow, st: &Shared) {
     update_agent_keys(win, st);
     render_prompt(win, st);
     render_settings(win, st);
+    if !st.borrow().prefs.website_icons {
+        st.borrow_mut().favicons.forget_all();
+    }
+    refresh_tree(win, st);
 }
 
 /// Puts the preferences into effect.

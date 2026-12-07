@@ -281,7 +281,7 @@ also opens as a small popup from the Generate button on hidden fields.
 | Create, edit, clone, delete, restore and permanently delete | M2 |
 | Archive and unarchive | M2 |
 | Favourites | M2 |
-| Folders: create, rename, delete, nesting with `/` | M2 |
+| Folders: create, rename, move, delete, nesting with `/`; drag items and folders onto folders | M2 |
 | Custom fields: text, hidden, checkbox, linked | M2 |
 | Website addresses with match detection (domain, host, starts with, exact, regex, never) | M2 |
 | Verification codes (TOTP) with countdown | M1 |
@@ -301,7 +301,7 @@ also opens as a small popup from the Generate button on hidden fields.
 | Filters: all, favourites, types, folders, collections, my vault or organisation, archive, trash | M0 |
 | Copy username, password, code, card number, security code, any field | M1 |
 | Open website in the browser | M1 |
-| Website icons (favicons), with an option to turn them off | Later |
+| Website icons (favicons), with an option to turn them off | M2 |
 
 ### Tools
 
@@ -383,6 +383,10 @@ Every milestone from M0 to M5 is built. What is tested and what is not:
   - Azure uploads, which bitwarden.com uses for files;
   - the polkit dialog for system authentication (install the rule first; see
     `scripts/install-desktop.sh`);
+  - website icons from a server that downloads them (the test server has
+    downloads off; a local stand-in service was used), and dragging rows
+    with a real mouse (the drop rules are tested, and drops were made from
+    code);
   - Windows and macOS by hand: CI builds and tests both (x86_64 and arm64,
     like Linux), but nobody has run the app on them yet. The same goes for
     the Ubuntu and Arch packages beyond installing them in a container.
@@ -394,7 +398,7 @@ Every milestone from M0 to M5 is built. What is tested and what is not:
   - The "sign in again" card for an expired session takes only a typed
     two-step code.
 - **Not started:** everything marked "Later" or "Maybe" in the checklist
-  above, for example Duo, single sign-on, website icons, email alias
+  above, for example Duo, single sign-on, email alias
   services, languages, the browser extension and the Secret Service provider.
 
 ## Platform notes

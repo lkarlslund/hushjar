@@ -14,6 +14,19 @@ fn server() -> Option<String> {
     url
 }
 
+/// The test server has icon downloads turned off, so it answers every
+/// website with its placeholder globe, which counts as no icon.
+#[test]
+fn website_icons_skip_the_placeholder() {
+    let Some(base) = server() else { return };
+    let icons = Server::parse(&base).unwrap().icons();
+    assert_eq!(icons, format!("{}/icons", base.trim_end_matches('/')));
+    assert_eq!(
+        hushjar_core::icons::fetch(&icons, "example.org").unwrap(),
+        None
+    );
+}
+
 fn unique_email(tag: &str) -> String {
     format!("{tag}-{}@example.invalid", uuid::Uuid::new_v4().simple())
 }

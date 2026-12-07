@@ -45,6 +45,8 @@ assets = [
 getrandom = "0.4"
 hushjar-agent = { version = "0.1.0", path = "../hushjar-agent" }
 hushjar-core.workspace = true
+# Decodes website icons; Slint already builds it for PNG and JPEG.
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "ico", "gif", "webp", "bmp"] }
 png = { version = "0.18", optional = true }
 serde_json = "1.0.154"
 thiserror = "2"

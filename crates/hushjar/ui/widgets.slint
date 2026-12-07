@@ -115,17 +115,25 @@ export component Avatar inherits Rectangle {
 export component TypeTile inherits Rectangle {
     in property <RowIcon> icon;
     in property <length> size: 44px;
+    // A website icon to show instead of the type's, when there is one.
+    in property <image> favicon;
 
     width: root.size;
     height: root.size;
     border-radius: root.size / 4;
     background: Theme.type-color(root.icon).with-alpha(0.16);
 
-    Icon {
+    if root.favicon.width == 0: Icon {
         source: Icons.for-row(root.icon);
         tint: Theme.type-color(root.icon);
         width: root.size * 0.5;
         height: root.size * 0.5;
+    }
+    if root.favicon.width > 0: Image {
+        source: root.favicon;
+        width: root.size * 0.55;
+        height: root.size * 0.55;
+        image-fit: contain;
     }
 }
 

@@ -27,6 +27,7 @@ mod dragdrop;
 mod edit;
 mod events;
 mod extras;
+mod favicons;
 mod generator;
 mod integration;
 mod live;
@@ -207,6 +208,7 @@ pub struct State {
     sends: Sends,
     /// Item and folder actions: re-prompt, attachments, moves, SSH tools.
     extras: Extras,
+    favicons: favicons::Favicons,
 }
 
 type Shared = Rc<RefCell<State>>;
@@ -451,6 +453,7 @@ impl App {
             transfer: Transfer::default(),
             sends: Sends::default(),
             extras: Extras::default(),
+            favicons: Default::default(),
         }));
         CONTEXT.with(|c| *c.borrow_mut() = Some((window.as_weak(), state.clone())));
         window.set_rows(ModelRc::from(state.borrow().rows_model.clone()));

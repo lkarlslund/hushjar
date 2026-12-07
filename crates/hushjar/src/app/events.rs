@@ -201,6 +201,8 @@ pub(super) fn handle_account_event(win: &AppWindow, st: &Shared, id: &str, event
             {
                 let mut state = st.borrow_mut();
                 let email = state.accounts[index].profile.email.clone();
+                let profile = state.accounts[index].profile.id.clone();
+                state.favicons.forget(&profile);
                 state.accounts.remove(index);
                 state.draft = None;
                 state.shown = Shown::Nothing;
@@ -257,6 +259,8 @@ fn locked(win: &AppWindow, st: &Shared, index: usize) {
     forget_extras(st, index);
     {
         let mut state = st.borrow_mut();
+        let profile = state.accounts[index].profile.id.clone();
+        state.favicons.forget(&profile);
         let a = &mut state.accounts[index];
         a.view = Account::locked(&a.profile);
         a.vault = None;

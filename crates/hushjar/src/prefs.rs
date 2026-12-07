@@ -60,6 +60,8 @@ pub struct Prefs {
     pub tray: bool,
     pub close_to_tray: bool,
     pub start_in_tray: bool,
+    /// Show website icons for logins, fetched from the account's server.
+    pub website_icons: bool,
 }
 
 impl Default for Prefs {
@@ -76,6 +78,7 @@ impl Default for Prefs {
             tray: false,
             close_to_tray: false,
             start_in_tray: false,
+            website_icons: true,
         }
     }
 }
@@ -118,6 +121,7 @@ impl Prefs {
             tray: flag("tray", d.tray),
             close_to_tray: flag("close_to_tray", d.close_to_tray),
             start_in_tray: flag("start_in_tray", d.start_in_tray),
+            website_icons: flag("website_icons", d.website_icons),
         }
     }
 
@@ -145,6 +149,7 @@ impl Prefs {
             "tray": self.tray,
             "close_to_tray": self.close_to_tray,
             "start_in_tray": self.start_in_tray,
+            "website_icons": self.website_icons,
         });
     }
 

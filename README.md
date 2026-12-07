@@ -30,14 +30,16 @@ The plan, including a checklist of Bitwarden features, is in
   conflict. Attachments can open offline after you add or download them.
   Publishing a Send or approving a device login still requires the server.
 - A filterable tree grouped by folders, collections or types, and a details
-  pane that switches to editing in place.
+  pane that switches to editing in place. Items and folders can be dragged
+  onto folders, and logins show their website icons (from the account's
+  server; this can be turned off).
 - Viewing and editing logins, cards, identities, notes and SSH keys, with
   custom fields, websites, password history, favourites, folders, trash and
   restore. Items can be cloned, archived, moved to an organisation or between
   collections, and set to ask for the master password before showing hidden
   values; attachments can be opened, saved, added and deleted, passkeys
-  listed and removed, folders renamed and deleted, and SSH keys generated or
-  imported.
+  listed and removed, folders renamed, moved and deleted, and SSH keys
+  generated or imported.
 - Verification codes, and copying that is hidden from clipboard managers and
   cleared after a delay you choose.
 - Locking after a time you choose, when the screen locks or the computer
@@ -53,7 +55,7 @@ The plan, including a checklist of Bitwarden features, is in
 - A settings pane, a system tray icon and starting on login (Linux).
 
 What is tested against a server and what is not is listed in the plan's
-status section. Not planned for now: Duo, single sign-on, website icons and
+status section. Not planned for now: Duo, single sign-on and
 the other "Later" and "Maybe" rows of the checklist.
 
 ## Layout

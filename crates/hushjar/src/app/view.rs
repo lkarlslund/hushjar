@@ -49,10 +49,17 @@ pub(super) fn refresh_tree(win: &AppWindow, st: &Shared) {
     let views = st.views();
     let built = tree::build(&views, st.group_by, &st.expanded, &st.filter);
     st.rows = built.rows;
+    let favicons: Vec<Option<slint::Image>> = (0..st.rows.len())
+        .map(|i| {
+            let (account, item) = (st.rows[i].account, st.rows[i].item.clone()?);
+            favicons::icon(&mut st, account, &item)
+        })
+        .collect();
     let rows: Vec<TreeRow> = st
         .rows
         .iter()
-        .map(|r| TreeRow {
+        .zip(favicons)
+        .map(|(r, favicon)| TreeRow {
             key: s(&r.key),
             kind: r.kind,
             icon: r.icon,
@@ -67,6 +74,7 @@ pub(super) fn refresh_tree(win: &AppWindow, st: &Shared) {
             initials: s(&views[r.account].initials),
             draggable: dragdrop::draggable(&st, r),
             drop_target: dragdrop::drop_target(&st, r),
+            favicon: favicon.unwrap_or_default(),
         })
         .collect();
     st.rows_model.set_vec(rows);
@@ -339,6 +347,13 @@ pub(super) fn render(win: &AppWindow, st: &Shared) {
 }
 
 pub(super) fn render_header(win: &AppWindow, st: &Shared) {
+    let favicon = {
+        let mut state = st.borrow_mut();
+        match state.shown.clone() {
+            Shown::Item { account, id } => favicons::icon(&mut state, account, &id),
+            _ => None,
+        }
+    };
     let st = st.borrow();
     let Shown::Item { account, id } = &st.shown else {
         return;
@@ -363,6 +378,7 @@ pub(super) fn render_header(win: &AppWindow, st: &Shared) {
         deleted: item.deleted,
         is_new,
         editable: item.editable && unlocked,
+        favicon: favicon.unwrap_or_default(),
     });
 }
 
