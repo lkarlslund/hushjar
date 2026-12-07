@@ -1,8 +1,8 @@
-import { LineEdit } from "std-widgets.slint";
+import { LineEdit, ScrollView } from "std-widgets.slint";
 import { Theme, Icons } from "theme.slint";
-import { Icon, IconButton, ActionButton, Toggle, Picker } from "widgets.slint";
+import { Icon, IconButton, ActionButton, Toggle, Picker, TypeTile } from "widgets.slint";
 import { Hint } from "cards.slint";
-import { Platform } from "types.slint";
+import { Platform, RowIcon } from "types.slint";
 
 // Item and folder actions beyond plain editing: the item's "more" menu,
 // the master password re-prompt, attachments, passkeys, organisation moves,
@@ -83,14 +83,22 @@ export global ItemExtras {
     callback confirm-move();
     callback cancel-move();
 
-    // A folder shown in the right pane. Mode 1 renames, 2 confirms deleting.
+    // A folder shown in the right pane. Mode 1 edits, 2 confirms deleting.
     in property <bool> folder-actions;
+    // The full name ("Work/Projects"), its last part, and where it sits.
     in property <string> folder-name;
+    in property <string> folder-leaf;
+    in property <string> folder-location;
+    // Places it can move to ("Top level" first) and the current one.
+    in property <[string]> folder-parents;
+    in property <int> folder-parent-index;
+    in property <int> folder-items;
+    in property <int> folder-subfolders;
+    callback save-folder(string, int);
     in property <bool> folder-can-delete;
     in property <string> folder-delete-note;
     in property <bool> folder-busy;
     in-out property <int> folder-mode;
-    callback rename-folder(string);
     callback delete-folder();
 
     // SSH key tools while editing an SSH key item.
@@ -276,20 +284,16 @@ export component RepromptRow inherits HorizontalLayout {
             toggled => { ItemExtras.set-reprompt(self.checked); }
         }
     }
-    VerticalLayout {
-        alignment: center;
+    Text {
+        text: "Ask for the master password before showing hidden values";
+        vertical-alignment: center;
+        wrap: word-wrap;
         horizontal-stretch: 1;
-        spacing: 2px;
-        Text {
-            text: "Master password re-prompt";
-            wrap: word-wrap;
-            color: Theme.text;
-        }
-        Text {
-            text: "Ask for the master password before this item's password or other hidden fields are shown or copied. Bitwarden's other apps honour it too.";
-            wrap: word-wrap;
-            font-size: Theme.small;
-            color: Theme.muted;
+        color: Theme.text;
+        TouchArea {
+            Tooltip {
+                text: @markdown("Hidden fields of this item, such as its password, are shown or copied only after the master password is entered again.");
+            }
         }
     }
 }
@@ -546,87 +550,241 @@ export component MoveCard inherits Rectangle {
     }
 }
 
-// Rename and delete for the folder shown in the right pane.
-export component FolderActions inherits VerticalLayout {
-    spacing: 10px;
+// One line of the folder card: a label and its value or control.
+component FolderLine inherits HorizontalLayout {
+    in property <string> label;
+    padding-left: 16px;
+    padding-right: 12px;
+    padding-top: 4px;
+    padding-bottom: 4px;
+    spacing: 12px;
+    min-height: 36px;
+    Text {
+        text: root.label;
+        width: 110px;
+        vertical-alignment: center;
+        font-size: Theme.small;
+        color: Theme.muted;
+    }
+    @children
+}
 
-    if ItemExtras.folder-mode == 0: HorizontalLayout {
-        alignment: center;
-        spacing: 8px;
-        ActionButton {
-            text: "Rename…";
-            has-icon: true;
-            icon: Icons.pencil;
-            enabled: !ItemExtras.folder-busy;
-            clicked => { ItemExtras.folder-mode = 1; }
-        }
-        if ItemExtras.folder-can-delete: ActionButton {
-            text: "Delete…";
-            danger: true;
-            has-icon: true;
-            icon: Icons.trash;
-            enabled: !ItemExtras.folder-busy;
-            clicked => { ItemExtras.folder-mode = 2; }
-        }
+// A folder in the right pane, laid out like an item: a header with Edit and
+// Delete, a card with where it sits and what it holds, and while editing
+// the name, the place and a Save and Cancel bar.
+export component FolderPane inherits VerticalLayout {
+    property <bool> editing: ItemExtras.folder-mode == 1;
+    property <string> draft-name;
+    property <int> draft-parent;
+
+    function begin-edit() {
+        root.draft-name = ItemExtras.folder-leaf;
+        root.draft-parent = ItemExtras.folder-parent-index;
+        ItemExtras.folder-mode = 1;
     }
-    if ItemExtras.folder-mode == 1: HorizontalLayout {
-        alignment: center;
-        spacing: 8px;
-        new-name := LineEdit {
-            width: 280px;
-            text: ItemExtras.folder-name;
-            placeholder-text: "Folder name";
-            enabled: !ItemExtras.folder-busy;
-            init => { self.focus(); }
-            accepted(text) => { ItemExtras.rename-folder(text); }
-        }
-        ActionButton {
-            text: "Cancel";
-            enabled: !ItemExtras.folder-busy;
-            clicked => { ItemExtras.folder-mode = 0; }
-        }
-        ActionButton {
-            text: ItemExtras.folder-busy ? "Renaming…" : "Rename";
-            primary: true;
-            enabled: !ItemExtras.folder-busy;
-            clicked => { ItemExtras.rename-folder(new-name.text); }
-        }
+    function save() {
+        ItemExtras.save-folder(root.draft-name, root.draft-parent);
     }
-    if ItemExtras.folder-mode == 1: Hint {
-        text: "Use / to put it inside another folder, as in Work/Projects.";
-        horizontal-alignment: center;
-    }
-    if ItemExtras.folder-mode == 2: HorizontalLayout {
-        alignment: center;
-        Rectangle {
-            width: min(460px, root.width - 32px);
-            height: confirm.preferred-height;
-            background: Theme.danger.with-alpha(0.08);
-            border-radius: Theme.radius;
-            border-width: 1px;
-            border-color: Theme.danger.with-alpha(0.35);
-            confirm := VerticalLayout {
-                padding: 12px;
-                spacing: 10px;
-                Text {
-                    text: ItemExtras.folder-delete-note;
-                    wrap: word-wrap;
-                    color: Theme.text;
-                }
+
+    ScrollView {
+        vertical-stretch: 1;
+        HorizontalLayout {
+            alignment: center;
+            padding: 18px;
+            padding-top: 16px;
+            VerticalLayout {
+                // As wide as there is room for, up to the item pane's width,
+                // so it doesn't jump between viewing and editing.
+                preferred-width: 760px;
+                max-width: 760px;
+                min-width: 280px;
+                horizontal-stretch: 1;
+                spacing: 12px;
+                alignment: start;
+
+                // Header
                 HorizontalLayout {
-                    alignment: end;
-                    spacing: 8px;
-                    ActionButton {
-                        text: "Cancel";
-                        enabled: !ItemExtras.folder-busy;
-                        clicked => { ItemExtras.folder-mode = 0; }
+                    spacing: 12px;
+                    VerticalLayout {
+                        alignment: start;
+                        TypeTile { icon: RowIcon.folder; }
                     }
-                    ActionButton {
-                        text: ItemExtras.folder-busy ? "Deleting…" : "Delete folder";
-                        danger: true;
-                        enabled: !ItemExtras.folder-busy;
-                        clicked => { ItemExtras.delete-folder(); }
+                    VerticalLayout {
+                        horizontal-stretch: 1;
+                        alignment: center;
+                        spacing: 3px;
+                        if !root.editing: Text {
+                            text: ItemExtras.folder-leaf;
+                            font-size: 20px;
+                            font-weight: 600;
+                            wrap: word-wrap;
+                            color: Theme.text;
+                        }
+                        if root.editing: LineEdit {
+                            text: ItemExtras.folder-leaf;
+                            placeholder-text: "Folder name";
+                            font-size: 16px;
+                            enabled: !ItemExtras.folder-busy;
+                            init => { self.focus(); self.select-all(); }
+                            edited(text) => { root.draft-name = text; }
+                            accepted => { root.save(); }
+                        }
+                        HorizontalLayout {
+                            spacing: 8px;
+                            Text {
+                                text: "Folder · " + ItemExtras.folder-location;
+                                vertical-alignment: center;
+                                font-size: Theme.small;
+                                color: Theme.muted;
+                                overflow: elide;
+                            }
+                            if root.editing: Rectangle {
+                                height: 18px;
+                                width: editing-label.preferred-width + 14px;
+                                border-radius: 9px;
+                                background: Theme.honey.with-alpha(0.2);
+                                editing-label := Text {
+                                    text: "Editing";
+                                    font-size: 10px;
+                                    font-weight: 600;
+                                    color: Theme.honey-text;
+                                }
+                            }
+                        }
                     }
+                    if !root.editing: VerticalLayout {
+                        alignment: start;
+                        HorizontalLayout {
+                            spacing: 4px;
+                            ActionButton {
+                                text: "Edit";
+                                has-icon: true;
+                                icon: Icons.pencil;
+                                enabled: !ItemExtras.folder-busy;
+                                clicked => { root.begin-edit(); }
+                            }
+                            if ItemExtras.folder-can-delete: IconButton {
+                                icon: Icons.trash;
+                                label: "Delete folder";
+                                size: 30px;
+                                clicked => { ItemExtras.folder-mode = 2; }
+                            }
+                        }
+                    }
+                }
+
+                if ItemExtras.folder-mode == 2: Rectangle {
+                    height: confirm.preferred-height;
+                    background: Theme.danger.with-alpha(0.08);
+                    border-radius: Theme.radius;
+                    border-width: 1px;
+                    border-color: Theme.danger.with-alpha(0.35);
+                    confirm := VerticalLayout {
+                        padding: 12px;
+                        spacing: 10px;
+                        Text {
+                            text: ItemExtras.folder-delete-note;
+                            wrap: word-wrap;
+                            color: Theme.text;
+                        }
+                        HorizontalLayout {
+                            alignment: end;
+                            spacing: 8px;
+                            ActionButton {
+                                text: "Cancel";
+                                enabled: !ItemExtras.folder-busy;
+                                clicked => { ItemExtras.folder-mode = 0; }
+                            }
+                            ActionButton {
+                                text: ItemExtras.folder-busy ? "Deleting…" : "Delete folder";
+                                danger: true;
+                                enabled: !ItemExtras.folder-busy;
+                                clicked => { ItemExtras.delete-folder(); }
+                            }
+                        }
+                    }
+                }
+
+                ExtraCard {
+                    title: "Folder";
+                    editing: root.editing;
+                    FolderLine {
+                        label: "Location";
+                        if !root.editing: Text {
+                            text: ItemExtras.folder-location;
+                            vertical-alignment: center;
+                            wrap: word-wrap;
+                            horizontal-stretch: 1;
+                            color: Theme.text;
+                        }
+                        if root.editing: Picker {
+                            horizontal-stretch: 1;
+                            options: ItemExtras.folder-parents;
+                            current: root.draft-parent;
+                            picked(index) => { root.draft-parent = index; }
+                        }
+                    }
+                    FolderLine {
+                        label: "Items";
+                        Text {
+                            text: ItemExtras.folder-items;
+                            vertical-alignment: center;
+                            horizontal-stretch: 1;
+                            color: Theme.text;
+                        }
+                    }
+                    FolderLine {
+                        label: "Subfolders";
+                        Text {
+                            text: ItemExtras.folder-subfolders;
+                            vertical-alignment: center;
+                            horizontal-stretch: 1;
+                            color: Theme.text;
+                        }
+                    }
+                }
+
+            }
+        }
+    }
+
+    // Bottom bar while editing, as for items.
+    if root.editing: Rectangle {
+        height: 52px;
+        background: Theme.sidebar;
+        Rectangle {
+            y: 0;
+            height: 1px;
+            background: Theme.border;
+        }
+        HorizontalLayout {
+            padding-left: 18px;
+            padding-right: 18px;
+            spacing: 8px;
+            Text {
+                text: "Enter to save";
+                vertical-alignment: center;
+                font-size: Theme.small;
+                color: Theme.faint;
+            }
+            Rectangle { horizontal-stretch: 1; }
+            VerticalLayout {
+                alignment: center;
+                ActionButton {
+                    text: "Cancel";
+                    enabled: !ItemExtras.folder-busy;
+                    clicked => { ItemExtras.folder-mode = 0; }
+                }
+            }
+            VerticalLayout {
+                alignment: center;
+                ActionButton {
+                    text: ItemExtras.folder-busy ? "Saving…" : "Save";
+                    primary: true;
+                    has-icon: true;
+                    icon: Icons.check;
+                    enabled: !ItemExtras.folder-busy;
+                    clicked => { root.save(); }
                 }
             }
         }

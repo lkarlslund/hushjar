@@ -8,7 +8,7 @@ import { SendsPane } from "sends.slint";
 import { Theme, Icons } from "theme.slint";
 import { Icon, IconButton, ActionButton, Avatar, TypeTile, Segmented, Toggle, Picker } from "widgets.slint";
 import {
-    ItemExtras, ItemMenu, RepromptBanner, RepromptRow, AttachmentsCard, PasskeysCard, MoveCard, FolderActions, SshKeyTools,
+    ItemExtras, ItemMenu, RepromptBanner, RepromptRow, AttachmentsCard, PasskeysCard, MoveCard, FolderPane, SshKeyTools,
 } from "item-extras.slint";
 import {
     AccountBadge, AccountSummary, DetailField, DetailSection, FieldKind, GroupSummary, ItemHeader, PaneMode, RowIcon,
@@ -332,8 +332,11 @@ export component DetailsPane inherits Rectangle {
         }
     }
 
-    // A folder, collection or account summary
-    if root.mode == PaneMode.group: VerticalLayout {
+    // A folder, laid out like an item
+    if root.mode == PaneMode.group && ItemExtras.folder-actions: FolderPane {}
+
+    // A collection, type or other group summary
+    if root.mode == PaneMode.group && !ItemExtras.folder-actions: VerticalLayout {
         alignment: center;
         spacing: 10px;
         HorizontalLayout {
@@ -353,7 +356,6 @@ export component DetailsPane inherits Rectangle {
             font-size: Theme.body;
             color: Theme.muted;
         }
-        if ItemExtras.folder-actions: FolderActions {}
     }
 
     // Unlock form for a locked account

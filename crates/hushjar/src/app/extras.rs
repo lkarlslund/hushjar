@@ -573,13 +573,105 @@ fn render_folder_extras(data: &ItemExtras, state: &State) {
     data.set_folder_busy(state.extras.folder_busy);
     match target.filter(|t| state.account_unlocked(t.account)) {
         Some(t) => {
+            let (parent, leaf) = split_folder(&t.path);
+            let choices = parent_choices(state, &t);
+            let current = choices.iter().position(|c| c == parent).unwrap_or(0);
+            let subfolders = state.accounts[t.account]
+                .view
+                .folders
+                .iter()
+                .filter(|f| f.name.starts_with(&format!("{}/", t.path)))
+                .count();
             data.set_folder_actions(true);
             data.set_folder_name(s(&t.path));
+            data.set_folder_leaf(s(leaf));
+            data.set_folder_location(s(&location_label(parent)));
+            data.set_folder_parents(ModelRc::new(VecModel::from(
+                choices
+                    .iter()
+                    .map(|c| s(&location_label(c)))
+                    .collect::<Vec<_>>(),
+            )));
+            data.set_folder_parent_index(current as i32);
+            data.set_folder_items(t.items as i32);
+            data.set_folder_subfolders(subfolders as i32);
             data.set_folder_can_delete(t.id.is_some());
             data.set_folder_delete_note(folder_delete_note(&t.path, t.items, t.nested).into());
         }
         None => data.set_folder_actions(false),
     }
+}
+
+/// A folder's parent path (empty at the top) and its own name.
+fn split_folder(path: &str) -> (&str, &str) {
+    path.rsplit_once('/').unwrap_or(("", path))
+}
+
+/// How a parent path reads in the folder pane.
+fn location_label(parent: &str) -> String {
+    if parent.is_empty() {
+        "Top level".into()
+    } else {
+        parent.replace('/', " › ")
+    }
+}
+
+/// Where the folder can be moved: the top level, then every folder of the
+/// account (including parents that exist only through nested names),
+/// except the folder itself and what is inside it.
+fn parent_choices(state: &State, t: &FolderTarget) -> Vec<String> {
+    let mut paths = std::collections::BTreeSet::new();
+    for folder in &state.accounts[t.account].view.folders {
+        let mut prefix = String::new();
+        for part in folder.name.split('/') {
+            if !prefix.is_empty() {
+                prefix.push('/');
+            }
+            prefix.push_str(part);
+            paths.insert(prefix.clone());
+        }
+    }
+    let inside = format!("{}/", t.path);
+    std::iter::once(String::new())
+        .chain(
+            paths
+                .into_iter()
+                .filter(|p| *p != t.path && !p.starts_with(&inside)),
+        )
+        .collect()
+}
+
+/// Saves the folder pane's edit: a new name and a new place.
+fn save_folder(win: &AppWindow, st: &Shared, name: &str, parent_index: i32) {
+    let leaf = clean_folder_name(name);
+    if leaf.is_empty() {
+        toast(win, st, "Give the folder a name");
+        return;
+    }
+    let target = {
+        let state = st.borrow();
+        let Shown::Group(key) = state.shown.clone() else {
+            return;
+        };
+        folder_target(&state, &key).map(|t| {
+            let parent = parent_choices(&state, &t)
+                .into_iter()
+                .nth(parent_index.max(0) as usize)
+                .unwrap_or_default();
+            (key, parent)
+        })
+    };
+    let Some((key, parent)) = target else { return };
+    let new = if parent.is_empty() {
+        leaf
+    } else {
+        format!("{parent}/{leaf}")
+    };
+    if !rename_folder_at(st, &key, &new, true) {
+        win.global::<ItemExtras>().set_folder_mode(0);
+        return;
+    }
+    render_extras(win, st);
 }
 
 // ---------------------------------------------------------------- menu
@@ -1128,22 +1220,6 @@ fn remove_passkey(win: &AppWindow, st: &Shared, index: i32) {
 
 // ---------------------------------------------------------------- folders
 
-fn rename_folder(win: &AppWindow, st: &Shared, name: &str) {
-    let new = clean_folder_name(name);
-    if new.is_empty() {
-        toast(win, st, "Give the folder a name");
-        return;
-    }
-    let Shown::Group(key) = st.borrow().shown.clone() else {
-        return;
-    };
-    if !rename_folder_at(st, &key, &new, true) {
-        win.global::<ItemExtras>().set_folder_mode(0);
-        return;
-    }
-    render_extras(win, st);
-}
-
 /// Gives the folder row `key` the full name `new` (with `/` between nested
 /// parts), moving everything under it along. With `show`, the folder is
 /// shown again under its new name once the change is saved. Returns false
@@ -1668,8 +1744,11 @@ pub(super) fn wire_extras(w: &AppWindow, state: &Shared) {
         st.borrow_mut().extras.move_mode = MoveMode::Closed;
         render_extras(&win, st);
     });
-    on!(on_rename_folder, |win, st, name: SharedString| {
-        rename_folder(&win, st, &name);
+    on!(on_save_folder, |win,
+                         st,
+                         name: SharedString,
+                         parent: i32| {
+        save_folder(&win, st, &name, parent);
     });
     on!(on_delete_folder, |win, st| {
         delete_folder(&win, st);
