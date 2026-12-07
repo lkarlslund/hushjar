@@ -46,10 +46,17 @@ export global SettingsData {
     in property <string> agent-status;
     in property <string> policy-note;
     in property <string> version;
+    // For the About dialog: "Linux x86_64", the data folder, and the page
+    // of this version's release (the releases list for a local build).
+    in property <string> platform;
+    in property <string> data-folder;
+    in property <string> release-url;
     in property <[AccountSecurity]> accounts;
 
     callback changed();
     callback copy-agent-line();
+    callback open-link(string);
+    callback copy-version-info();
     callback forget-approvals();
     callback set-pin(int, string);
     callback remove-pin(int);
@@ -143,7 +150,9 @@ export component SettingsPane inherits Rectangle {
     background: Theme.window;
 
     about := PopupWindow {
-        width: min(320px, root.width);
+        width: min(460px, root.width - 24px);
+        // Scrolls when the window is shorter than the dialog.
+        height: min(about-body.preferred-height, root.height - 24px);
         x: (root.width - self.width) / 2;
         y: max(0px, (root.height - self.height) / 2);
         close-policy: close-on-click-outside;
@@ -152,13 +161,94 @@ export component SettingsPane inherits Rectangle {
             border-color: Theme.border;
             border-width: 1px;
             border-radius: 8px;
-            VerticalLayout {
-                padding: 16px;
-                spacing: 12px;
-                PaneTitle { icon: @image-url("icons/jar.svg"); text: "About Hushjar"; }
-                Hint { text: "Hushjar " + SettingsData.version + ", MIT licence"; }
-                AboutSlint { max-width: 200px; }
-                Button { text: "Close"; clicked => { about.close(); } }
+            clip: true;
+            ScrollView {
+            about-body := VerticalLayout {
+                width: parent.width;
+                padding: 20px;
+                spacing: 14px;
+                HorizontalLayout {
+                    spacing: 14px;
+                    VerticalLayout {
+                        alignment: start;
+                        Icon { source: @image-url("icons/jar.svg"); width: 44px; height: 44px; tint: Theme.honey; }
+                    }
+                    VerticalLayout {
+                        spacing: 4px;
+                        horizontal-stretch: 1;
+                        Text { text: "Hushjar"; font-size: 22px; font-weight: 700; color: Theme.text; }
+                        Text {
+                            text: "A desktop app for your Bitwarden and Vaultwarden vaults: passwords, passkeys, cards, notes, Sends and an SSH agent, with an encrypted offline copy.";
+                            wrap: word-wrap;
+                            color: Theme.muted;
+                        }
+                    }
+                }
+                GridLayout {
+                    spacing-horizontal: 14px;
+                    spacing-vertical: 6px;
+                    Text { row: 0; col: 0; text: "Version"; color: Theme.muted; }
+                    Text { row: 0; col: 1; text: SettingsData.version; color: Theme.text; font-family: Theme.mono; wrap: char-wrap; horizontal-stretch: 1; }
+                    Text { row: 1; col: 0; text: "Platform"; color: Theme.muted; }
+                    Text { row: 1; col: 1; text: SettingsData.platform; color: Theme.text; wrap: word-wrap; }
+                    Text { row: 2; col: 0; text: "Data folder"; color: Theme.muted; }
+                    Text { row: 2; col: 1; text: SettingsData.data-folder; color: Theme.text; font-family: Theme.mono; wrap: char-wrap; }
+                    Text { row: 3; col: 0; text: "Licence"; color: Theme.muted; }
+                    Text { row: 3; col: 1; text: "MIT · © 2026 Lars Karlslund"; color: Theme.text; wrap: word-wrap; }
+                }
+                HorizontalLayout {
+                    spacing: 8px;
+                    alignment: start;
+                    ActionButton {
+                        text: "Project on GitHub";
+                        icon: Icons.external;
+                        has-icon: true;
+                        clicked => { SettingsData.open-link("https://github.com/lkarlslund/hushjar"); }
+                    }
+                    ActionButton {
+                        text: "Release notes";
+                        icon: Icons.external;
+                        has-icon: true;
+                        clicked => { SettingsData.open-link(SettingsData.release-url); }
+                    }
+                }
+                HorizontalLayout {
+                    spacing: 8px;
+                    alignment: start;
+                    ActionButton {
+                        text: "Report a problem";
+                        icon: Icons.external;
+                        has-icon: true;
+                        clicked => { SettingsData.open-link("https://github.com/lkarlslund/hushjar/issues"); }
+                    }
+                    ActionButton {
+                        text: "Copy version info";
+                        icon: Icons.copy;
+                        has-icon: true;
+                        clicked => { SettingsData.copy-version-info(); }
+                    }
+                }
+                Hint {
+                    text: "Hushjar is an independent project, not made or endorsed by Bitwarden, Inc. It works with Bitwarden's servers and with Vaultwarden.";
+                }
+                Rectangle { height: 1px; background: Theme.border; }
+                HorizontalLayout {
+                    spacing: 16px;
+                    Text {
+                        text: "The user interface is built with Slint.";
+                        wrap: word-wrap;
+                        color: Theme.muted;
+                        font-size: Theme.small;
+                        vertical-alignment: center;
+                        horizontal-stretch: 1;
+                    }
+                    AboutSlint { max-width: 160px; }
+                }
+                HorizontalLayout {
+                    alignment: end;
+                    Button { text: "Close"; clicked => { about.close(); } }
+                }
+            }
             }
         }
     }

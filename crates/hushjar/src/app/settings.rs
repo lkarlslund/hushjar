@@ -69,6 +69,9 @@ pub(super) fn render_settings(win: &AppWindow, st: &Shared) {
     );
     data.set_policy_note(policy_note(&state).into());
     data.set_version(hushjar_core::VERSION.into());
+    data.set_platform(platform().into());
+    data.set_data_folder(crate::sshagent::home_relative(state.store.root()).into());
+    data.set_release_url(release_url(hushjar_core::VERSION).into());
     let accounts: Vec<AccountSecurity> = state
         .accounts
         .iter()
@@ -203,6 +206,13 @@ pub(super) fn wire_settings(w: &AppWindow, state: &Shared) {
             Err(e) => toast(&win, st, &format!("The SSH agent is not running: {e}")),
         }
     });
+    on!(on_open_link, |win, st, url: SharedString| {
+        super::open_url(&win, st, &url);
+    });
+    on!(on_copy_version_info, |win, st| {
+        let info = format!("Hushjar {} on {}", hushjar_core::VERSION, platform());
+        super::copy_plain(&win, st, &info);
+    });
     on!(on_forget_approvals, |win, st| {
         st.borrow().bridge.forget_approvals();
         toast(&win, st, "Every key asks again before its next use");
@@ -217,4 +227,49 @@ pub(super) fn wire_settings(w: &AppWindow, state: &Shared) {
         sysunlock::set_system_auth(&win, st, index as usize, on);
         render_settings(&win, st);
     });
+}
+
+/// "Linux x86_64", for the About dialog and version reports.
+fn platform() -> String {
+    let os = match std::env::consts::OS {
+        "linux" => "Linux",
+        "macos" => "macOS",
+        "windows" => "Windows",
+        "android" => "Android",
+        other => other,
+    };
+    format!("{os} {}", std::env::consts::ARCH)
+}
+
+/// The release page of a published version ("r0081"), or the list of
+/// releases for a local or development build.
+fn release_url(version: &str) -> String {
+    const RELEASES: &str = "https://github.com/lkarlslund/hushjar/releases";
+    let published = version.len() > 1
+        && version.starts_with('r')
+        && version[1..].bytes().all(|b| b.is_ascii_digit());
+    if published {
+        format!("{RELEASES}/tag/{version}")
+    } else {
+        RELEASES.into()
+    }
+}
+
+#[cfg(test)]
+mod about_tests {
+    use super::release_url;
+
+    #[test]
+    fn links_published_versions_to_their_release() {
+        assert_eq!(
+            release_url("r0081"),
+            "https://github.com/lkarlslund/hushjar/releases/tag/r0081"
+        );
+        for local in ["r0081-local", "r0081-local-dirty", "dev", "r"] {
+            assert_eq!(
+                release_url(local),
+                "https://github.com/lkarlslund/hushjar/releases"
+            );
+        }
+    }
 }

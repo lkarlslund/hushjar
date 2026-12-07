@@ -231,7 +231,7 @@ fn clip(text: &str) -> String {
 }
 
 /// A path with the home folder written as `~`.
-fn home_relative(path: &std::path::Path) -> String {
+pub fn home_relative(path: &std::path::Path) -> String {
     let home = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" })
         .filter(|h| !h.is_empty())
         .map(std::path::PathBuf::from);
