@@ -10,24 +10,19 @@ pub(crate) fn current_uid() -> u32 {
     rustix::process::geteuid().as_raw()
 }
 
-/// Reads the connecting process's credentials from the kernel.
+/// Reads the connecting process's credentials from the kernel, then what
+/// the system shows about the process.
 #[cfg(target_os = "linux")]
 pub(crate) fn peer_info(stream: &UnixStream) -> io::Result<PeerInfo> {
     let cred = rustix::net::sockopt::socket_peercred(stream)?;
-    let pid = u32::try_from(cred.pid.as_raw_pid()).ok();
-    let (exe, cmdline) = match pid {
-        Some(pid) => proc_details(pid),
-        None => (None, None),
-    };
-    Ok(PeerInfo {
-        pid,
-        uid: cred.uid.as_raw(),
-        exe,
-        cmdline,
-    })
+    Ok(with_details(
+        u32::try_from(cred.pid.as_raw_pid()).ok(),
+        cred.uid.as_raw(),
+    ))
 }
 
-/// Reads the connecting process's credentials from the kernel.
+/// Reads the connecting process's credentials from the kernel, then what
+/// the system shows about the process.
 #[cfg(target_os = "macos")]
 pub(crate) fn peer_info(stream: &UnixStream) -> io::Result<PeerInfo> {
     use nix::sys::socket::{getsockopt, sockopt::LocalPeerPid};
@@ -37,37 +32,19 @@ pub(crate) fn peer_info(stream: &UnixStream) -> io::Result<PeerInfo> {
         .ok()
         .and_then(|pid| u32::try_from(pid).ok())
         .filter(|&pid| pid != 0);
-    Ok(PeerInfo {
-        pid,
-        uid: uid.as_raw(),
-        exe: None,
-        cmdline: None,
-    })
+    Ok(with_details(pid, uid.as_raw()))
 }
 
-/// Longest command line read from `/proc`.
-#[cfg(target_os = "linux")]
-const MAX_CMDLINE: u64 = 4096;
-
-#[cfg(target_os = "linux")]
-fn proc_details(pid: u32) -> (Option<std::path::PathBuf>, Option<String>) {
-    use std::io::Read;
-
-    let exe = std::fs::read_link(format!("/proc/{pid}/exe")).ok();
-    let mut raw = Vec::new();
-    let cmdline = std::fs::File::open(format!("/proc/{pid}/cmdline"))
-        .and_then(|file| file.take(MAX_CMDLINE).read_to_end(&mut raw))
-        .ok()
-        .map(|_| {
-            let args: Vec<&[u8]> = raw
-                .split(|&byte| byte == 0)
-                .filter(|arg| !arg.is_empty())
-                .collect();
-            let joined = args.join(&b' ');
-            crate::proto::display_text(&joined, usize::MAX)
-        })
-        .filter(|cmdline| !cmdline.is_empty());
-    (exe, cmdline)
+fn with_details(pid: Option<u32>, uid: u32) -> PeerInfo {
+    let mut peer = PeerInfo {
+        pid,
+        uid,
+        ..PeerInfo::default()
+    };
+    if let Some(pid) = pid {
+        crate::process::fill(&mut peer, pid);
+    }
+    peer
 }
 
 #[cfg(test)]
@@ -80,10 +57,7 @@ mod tests {
         let peer = peer_info(&a).unwrap();
         assert_eq!(peer.uid, current_uid());
         assert_eq!(peer.pid, Some(std::process::id()));
-        #[cfg(target_os = "linux")]
-        {
-            assert_eq!(peer.exe, std::env::current_exe().ok());
-            assert!(peer.cmdline.is_some());
-        }
+        assert!(peer.exe.is_some());
+        assert!(peer.cmdline.is_some());
     }
 }

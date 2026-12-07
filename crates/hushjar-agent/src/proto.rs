@@ -318,8 +318,20 @@ pub(crate) fn display_text(bytes: &[u8], max_chars: usize) -> String {
     String::from_utf8_lossy(bytes)
         .chars()
         .take(max_chars)
-        .map(|c| if c.is_control() { '?' } else { c })
+        .map(|c| {
+            if c.is_control() || is_direction(c) {
+                '?'
+            } else {
+                c
+            }
+        })
         .collect()
+}
+
+/// Characters that change the direction of the text around them, which
+/// could make a command line read differently from what it is.
+fn is_direction(c: char) -> bool {
+    matches!(c, '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
 }
 
 #[cfg(test)]
@@ -529,6 +541,10 @@ mod tests {
         assert_eq!(display_text(b"git\n\x1b[31mok", 256), "git??[31mok");
         assert_eq!(display_text(&[0xff, b'a'], 256), "\u{fffd}a");
         assert_eq!(display_text(b"abcdef", 3), "abc");
+        assert_eq!(
+            display_text("a\u{202e}gpj.exe".as_bytes(), 256),
+            "a?gpj.exe"
+        );
     }
 
     #[test]

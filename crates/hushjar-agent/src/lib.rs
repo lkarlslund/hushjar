@@ -28,6 +28,8 @@
     allow(dead_code)
 )]
 mod keys;
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
+mod process;
 #[cfg_attr(
     not(any(target_os = "linux", target_os = "macos", windows)),
     allow(dead_code)
@@ -85,21 +87,35 @@ pub trait KeySource: Send + Sync {
 ///
 /// `uid` is always the agent's own user (other users are turned away before
 /// any request is read). `pid` comes from the kernel and is the process that
-/// connected; `exe` and `cmdline` are read from `/proc` on Linux and are
-/// `None` elsewhere or when the process has gone. The process may have exited
-/// and its PID been reused by the time the prompt is shown, and the command
-/// line is chosen by the process itself, so show them as a hint, not as proof.
-/// Control characters in `cmdline` are replaced with `?`.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// connected; the other fields are read from the system (Linux, macOS and
+/// Windows) and are empty when the process has gone or the system will not
+/// show them. The process may have exited and its PID been reused by the
+/// time the prompt is shown, and command lines are chosen by the processes
+/// themselves, so show them as a hint, not as proof. Control and
+/// text-direction characters in command lines are replaced with `?`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct PeerInfo {
     /// Process ID of the connecting process, when the platform reports it.
     pub pid: Option<u32>,
-    /// Effective user ID of the connecting process.
+    /// Effective user ID of the connecting process (0 on Windows).
     pub uid: u32,
-    /// Path of the connecting program (Linux only).
+    /// Path of the connecting program.
     pub exe: Option<PathBuf>,
-    /// Command line of the connecting program, arguments separated by spaces
-    /// (Linux only, at most 4096 bytes are read).
+    /// Command line of the connecting program, arguments separated by
+    /// spaces, at most 4096 characters.
+    pub cmdline: Option<String>,
+    /// The folder the connecting program runs in.
+    pub cwd: Option<PathBuf>,
+    /// The programs that started it, nearest first: at most three, ending
+    /// before the interactive shell, terminal or desktop session.
+    pub ancestors: Vec<ProcessInfo>,
+}
+
+/// A program that started the connecting one.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProcessInfo {
+    pub pid: u32,
+    pub exe: Option<PathBuf>,
     pub cmdline: Option<String>,
 }
 

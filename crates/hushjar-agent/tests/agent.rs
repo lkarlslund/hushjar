@@ -754,6 +754,46 @@ fn openssh_tools_list_and_sign() {
         );
     }
 
+    // The request says which program asked, what started it and where:
+    // here ssh-keygen, started by a shell script, in the test folder.
+    let script = format!(
+        "{} -Y sign -n file -f ed25519.pub message.txt; true",
+        ssh_keygen.display()
+    );
+    let _ = fs::remove_file(dir.0.join("message.txt.sig"));
+    let output = Command::new("sh")
+        .args(["-c", &script])
+        .current_dir(&dir.0)
+        .env("SSH_AUTH_SOCK", socket)
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "sh -c ssh-keygen: {output:?}");
+    let peer = approver.last().peer;
+    assert_eq!(
+        peer.exe.as_deref().and_then(|p| p.file_name()),
+        ssh_keygen.file_name()
+    );
+    assert!(
+        peer.cmdline
+            .as_deref()
+            .unwrap_or_default()
+            .contains("-Y sign -n file"),
+        "{peer:?}"
+    );
+    assert_eq!(
+        peer.cwd.as_deref().map(|p| fs::canonicalize(p).unwrap()),
+        Some(fs::canonicalize(&dir.0).unwrap())
+    );
+    let parent = peer.ancestors.first().expect("the shell that started it");
+    assert!(
+        parent
+            .cmdline
+            .as_deref()
+            .unwrap_or_default()
+            .contains("; true"),
+        "{peer:?}"
+    );
+
     // A denied request makes ssh-keygen fail.
     approver.allow.store(false, Ordering::SeqCst);
     let public_file = dir.0.join("ed25519.pub");

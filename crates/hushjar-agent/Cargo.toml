@@ -24,6 +24,12 @@ signature = "3.0.0"
 thiserror = "2.0.21"
 zeroize = "1.9.2"
 
+[target.'cfg(any(target_os = "linux", target_os = "macos", windows))'.dependencies]
+# Describes a client's process (program, command line, folder, the programs
+# that started it) for the approval prompt (src/process.rs). Only the
+# process list is needed, not disks, networks or users.
+sysinfo = { version = "0.40.4", default-features = false, features = ["system"] }
+
 [target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]
 rustix = { version = "1.1.6", features = ["event", "fs", "net", "process"] }
 
@@ -37,9 +43,6 @@ nix = { version = "0.31.4", default-features = false, features = ["socket", "use
 interprocess = "2.4.10"
 # For the pipe's security descriptor string.
 widestring = "1.0.2"
-# Maps a client's process ID to its executable path for the approval prompt.
-# Only the process list is needed, not disks, networks or users.
-sysinfo = { version = "0.40.4", default-features = false, features = ["system"] }
 
 [dev-dependencies]
 getrandom = { version = "0.4", features = ["sys_rng"] }

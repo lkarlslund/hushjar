@@ -258,6 +258,8 @@ export component AppWindow inherits Window {
     in property <string> sync-text;
     in property <string> toast;
     in property <string> ssh-prompt;
+    // The requesting program, what started it and its folder, one per line.
+    in property <string> ssh-prompt-details;
     in property <bool> agent-running;
     in property <int> agent-keys;
     in property <bool> ssh-visible;
@@ -541,11 +543,21 @@ export component AppWindow inherits Window {
                     alignment: start;
                     Icon { source: Icons.terminal; width: 22px; height: 22px; tint: Theme.honey; }
                 }
-                Text {
-                    text: root.ssh-prompt;
-                    wrap: word-wrap;
-                    color: Theme.text;
+                VerticalLayout {
+                    spacing: 6px;
                     horizontal-stretch: 1;
+                    Text {
+                        text: root.ssh-prompt;
+                        wrap: word-wrap;
+                        color: Theme.text;
+                    }
+                    if root.ssh-prompt-details != "": Text {
+                        text: root.ssh-prompt-details;
+                        wrap: char-wrap;
+                        font-family: Theme.mono;
+                        font-size: Theme.small;
+                        color: Theme.muted;
+                    }
                 }
             }
             HorizontalLayout {

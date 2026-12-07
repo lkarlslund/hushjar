@@ -44,6 +44,9 @@ struct Offer {
 /// A request waiting for the user's answer.
 pub struct Prompt {
     pub text: String,
+    /// The requesting program's command line, what started it and its
+    /// folder, one per line; empty when nothing is known.
+    pub details: String,
     pub deadline: Instant,
     respond: mpsc::Sender<bool>,
 }
@@ -121,6 +124,7 @@ impl Approver for Bridge {
         let (tx, rx) = mpsc::channel();
         (self.show)(Prompt {
             text: describe(request),
+            details: details(&request.peer),
             deadline: Instant::now() + PROMPT_TIMEOUT,
             respond: tx,
         });
@@ -179,6 +183,65 @@ fn describe(request: &SignRequest) -> String {
     )
 }
 
+/// Longest command line shown, in characters.
+const MAX_SHOWN: usize = 300;
+
+/// The lines under the prompt's sentence:
+///
+/// ```text
+/// Program: /usr/bin/ssh
+/// Command: ssh -T git@github.com
+/// Started by: git push origin main
+/// Folder: ~/src/project
+/// ```
+///
+/// The program path comes from the system; command lines are what the
+/// processes say about themselves.
+fn details(peer: &hushjar_agent::PeerInfo) -> String {
+    let mut lines = Vec::new();
+    if let Some(exe) = &peer.exe {
+        lines.push(format!("Program: {}", home_relative(exe)));
+    }
+    if let Some(cmdline) = &peer.cmdline {
+        lines.push(format!("Command: {}", clip(cmdline)));
+    }
+    for ancestor in &peer.ancestors {
+        let what = ancestor
+            .cmdline
+            .as_deref()
+            .map(clip)
+            .or_else(|| ancestor.exe.as_deref().map(home_relative));
+        if let Some(what) = what {
+            lines.push(format!("Started by: {what}"));
+        }
+    }
+    if let Some(cwd) = &peer.cwd {
+        lines.push(format!("Folder: {}", home_relative(cwd)));
+    }
+    lines.join("\n")
+}
+
+fn clip(text: &str) -> String {
+    let cut: String = text.chars().take(MAX_SHOWN).collect();
+    if cut.len() < text.len() {
+        format!("{cut}…")
+    } else {
+        cut
+    }
+}
+
+/// A path with the home folder written as `~`.
+fn home_relative(path: &std::path::Path) -> String {
+    let home = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" })
+        .filter(|h| !h.is_empty())
+        .map(std::path::PathBuf::from);
+    match home.as_deref().and_then(|h| path.strip_prefix(h).ok()) {
+        Some(rest) if rest.as_os_str().is_empty() => "~".into(),
+        Some(rest) => format!("~{}{}", std::path::MAIN_SEPARATOR, rest.display()),
+        None => path.display().to_string(),
+    }
+}
+
 fn short(fingerprint: &str) -> String {
     let cut: String = fingerprint.chars().take(20).collect();
     if cut.len() < fingerprint.len() {
@@ -202,7 +265,7 @@ mod tests {
                 pid: Some(7),
                 uid: 1000,
                 exe: Some("/usr/bin/ssh".into()),
-                cmdline: None,
+                ..PeerInfo::default()
             },
             host: None,
             forwarded: false,
@@ -228,6 +291,45 @@ mod tests {
             prompt.answer(answer);
         });
         (Arc::new(bridge), shown)
+    }
+
+    #[test]
+    fn details_show_the_command_what_started_it_and_the_folder() {
+        let home = std::env::var("HOME").unwrap_or_default();
+        let peer = PeerInfo {
+            pid: Some(7),
+            exe: Some("/usr/bin/ssh".into()),
+            cmdline: Some("ssh -T git@example.invalid".into()),
+            cwd: Some(format!("{home}/src/project").into()),
+            ancestors: vec![hushjar_agent::ProcessInfo {
+                pid: 6,
+                exe: Some("/usr/bin/git".into()),
+                cmdline: Some("git push origin main".into()),
+            }],
+            ..PeerInfo::default()
+        };
+        let folder = if home.is_empty() {
+            "/src/project".to_string()
+        } else {
+            "~/src/project".to_string()
+        };
+        #[cfg(unix)]
+        assert_eq!(
+            details(&peer),
+            format!(
+                "Program: /usr/bin/ssh\nCommand: ssh -T git@example.invalid\n\
+                 Started by: git push origin main\nFolder: {folder}"
+            )
+        );
+        assert_eq!(details(&PeerInfo::default()), "");
+        let long = PeerInfo {
+            cmdline: Some("x".repeat(400)),
+            ..PeerInfo::default()
+        };
+        assert_eq!(
+            details(&long).chars().count(),
+            "Command: ".len() + MAX_SHOWN + 1
+        );
     }
 
     #[test]

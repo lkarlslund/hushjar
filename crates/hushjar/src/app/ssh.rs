@@ -141,13 +141,14 @@ pub(super) fn show_prompt(win: &AppWindow, st: &Shared, prompt: Prompt) {
 }
 
 pub(super) fn render_prompt(win: &AppWindow, st: &Shared) {
-    let text = st
+    let (text, details) = st
         .borrow()
         .prompts
         .front()
-        .map(|p| p.text.clone())
+        .map(|p| (p.text.clone(), p.details.clone()))
         .unwrap_or_default();
     win.set_ssh_prompt(text.into());
+    win.set_ssh_prompt_details(details.into());
     sync_prompt_note(win, st);
     update_tray_status(st);
 }

@@ -14,7 +14,6 @@ use std::time::{Duration, Instant};
 
 use interprocess::os::windows::named_pipe::{DuplexPipeStream, PipeListenerOptions, pipe_mode};
 use interprocess::os::windows::security_descriptor::SecurityDescriptor;
-use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
 use widestring::U16CString;
 
 use super::connection::{self, Shared};
@@ -148,39 +147,14 @@ fn admit(pipe: Pipe, shared: &Arc<Shared>, active: &Arc<AtomicUsize>) {
 /// list already keeps other users out.
 fn peer_info(pipe: &Pipe) -> PeerInfo {
     let pid = pipe.client_process_id().ok().filter(|&pid| pid != 0);
-    let (exe, cmdline) = pid.map_or((None, None), process_details);
-    PeerInfo {
+    let mut peer = PeerInfo {
         pid,
-        uid: 0,
-        exe,
-        cmdline,
+        ..PeerInfo::default()
+    };
+    if let Some(pid) = pid {
+        crate::process::fill(&mut peer, pid);
     }
-}
-
-/// The executable path and command line of process `pid`, when readable.
-fn process_details(pid: u32) -> (Option<PathBuf>, Option<String>) {
-    let pid = Pid::from_u32(pid);
-    let Ok(mut system) = System::new() else {
-        return (None, None);
-    };
-    system.refresh_processes_specifics(
-        ProcessesToUpdate::Some(&[pid]),
-        true,
-        ProcessRefreshKind::nothing()
-            .with_exe(UpdateKind::Always)
-            .with_cmd(UpdateKind::Always),
-    );
-    let Some(process) = system.process(pid) else {
-        return (None, None);
-    };
-    let exe = process.exe().map(Path::to_path_buf);
-    let args: Vec<String> = process
-        .cmd()
-        .iter()
-        .map(|arg| arg.to_string_lossy().into_owned())
-        .collect();
-    let cmdline = crate::proto::display_text(args.join(" ").as_bytes(), usize::MAX);
-    (exe, Some(cmdline).filter(|cmdline| !cmdline.is_empty()))
+    peer
 }
 
 /// A non-blocking pipe that waits by polling, giving up after
