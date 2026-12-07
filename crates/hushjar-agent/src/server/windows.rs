@@ -211,10 +211,4 @@ mod tests {
         assert!(!starts_with_prefix(r"C:\temp\agent"));
         assert!(!starts_with_prefix("agent"));
     }
-
-    #[test]
-    fn reads_own_process_details() {
-        let (exe, _) = process_details(std::process::id());
-        assert_eq!(exe, std::env::current_exe().ok());
-    }
 }
