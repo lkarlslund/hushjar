@@ -35,30 +35,41 @@ buttons move into a menu.
 
 ## Building on each system
 
+Every system gets two downloads: `hushjar-…`, the app with `huja`, and
+`huja-…`, the command line alone. `huja` runs the background service
+itself and links no graphics libraries, so it suits servers. On Arch and
+Ubuntu they are separate packages and the app depends on `huja`.
+
 - **Linux:** needs the usual Slint libraries (fontconfig, xkbcommon, Wayland or
   X11, OpenGL/EGL headers) and libudev for security keys; see
   `.github/workflows/ci.yml` for the Debian package names.
   `scripts/package-linux.sh` builds a release and writes
-  `dist/hushjar-<version>-linux-<arch>.tar.gz` (amd64 or arm64), laid out
-  as a prefix.
+  `dist/hushjar-<version>-linux-<arch>.tar.gz` and
+  `dist/huja-<version>-linux-<arch>.tar.gz` (amd64 or arm64), laid out as a
+  prefix.
 - **Ubuntu packages:** `scripts/package-deb.sh`, run on the Ubuntu release
   the package is for, writes `dist/hushjar-<version>-ubuntu<release>-<arch>.deb`
-  with cargo-deb (`cargo install cargo-deb`). Releases carry packages for
+  and `dist/huja-<version>-ubuntu<release>-<arch>.deb` with cargo-deb
+  (`cargo install cargo-deb`; the `[package.metadata.deb]` sections of
+  `crates/hushjar` and `crates/hushjar-cli`). Releases carry packages for
   24.04 and 26.04 on amd64 and arm64. Install with
-  `sudo apt install ./hushjar-….deb`, which also installs the polkit action
-  for unlocking with system authentication.
+  `sudo apt install ./hushjar-….deb ./huja-….deb`, which also installs the
+  polkit action for unlocking with system authentication.
 - **Arch Linux:** `scripts/package-arch.sh` packs the committed tree and runs
-  makepkg on `packaging/arch/PKGBUILD`, writing
-  `dist/hushjar-<version>-1-<arch>.pkg.tar.zst`; install it with
+  makepkg on `packaging/arch/PKGBUILD` (a split package), writing
+  `dist/hushjar-<version>-1-<arch>.pkg.tar.zst` and
+  `dist/huja-<version>-1-<arch>.pkg.tar.zst`; install them with
   `sudo pacman -U`. Releases carry packages for x86_64 and aarch64 (built on
   Arch Linux ARM).
 - **Windows:** needs the MSVC build tools (Visual Studio Build Tools with the
   C++ workload). `scripts/package-windows.ps1` writes
-  `dist\hushjar-<version>-windows-<arch>.zip` (amd64 or arm64); the icon
-  and version are embedded in `hushjar.exe` by the build.
+  `dist\hushjar-<version>-windows-<arch>.zip` and
+  `dist\huja-<version>-windows-<arch>.zip` (amd64 or arm64); the icon and
+  version are embedded in `hushjar.exe` by the build.
 - **macOS:** needs the Xcode command line tools. `scripts/package-macos.sh`
-  writes `dist/hushjar-<version>-macos-<arch>.zip` containing `Hushjar.app`,
-  signed ad hoc only (Gatekeeper asks on first launch).
+  writes `dist/hushjar-<version>-macos-<arch>.zip` containing `Hushjar.app`
+  and `dist/huja-<version>-macos-<arch>.zip`, signed ad hoc only
+  (Gatekeeper asks on first launch).
 - **Android:** needs the Rust targets (`rustup target add aarch64-linux-android
   x86_64-linux-android`), an Android SDK with a platform and build tools, the
   NDK and a JDK. `scripts/build-android.sh` builds the app as a shared library
