@@ -13,6 +13,7 @@ use hushjar_core::vault::Item;
 use hushjar_daemon::daemon::{
     AccountInfo, Client, Daemon, FolderSummary, ItemSummary, Message, Request,
 };
+use hushjar_daemon::ssh;
 use hushjar_daemon::transport::{self, ConnectError, Replace};
 use hushjar_daemon::worker::{Command, Event};
 
@@ -181,9 +182,16 @@ impl Conn {
     }
 
     /// The next message, within `deadline`. Ending messages become errors.
-    fn next(&self, deadline: Instant, what: &str) -> Result<Message, Error> {
+    /// The next message before `deadline`. While the app asks the user
+    /// about this client's request, the deadline waits for the answer.
+    fn next(&self, deadline: &mut Instant, what: &str) -> Result<Message, Error> {
         let left = deadline.saturating_duration_since(Instant::now());
         match self.messages.recv_timeout(left) {
+            Ok(Message::Asking) => {
+                eprintln!("huja: waiting for your OK in Hushjar's window");
+                *deadline = (*deadline).max(Instant::now() + ssh::PROMPT_TIMEOUT + QUICK);
+                self.next(deadline, what)
+            }
             Ok(Message::Closing) => Err(Error::msg("the Hushjar daemon stopped")),
             Ok(Message::Denied { message }) => Err(Error::msg(message)),
             Ok(message) => Ok(message),
@@ -199,9 +207,9 @@ impl Conn {
     /// The items and folders of the unlocked accounts.
     pub fn list(&self) -> Result<(Vec<ItemSummary>, Vec<FolderSummary>), Error> {
         self.send(Request::List);
-        let deadline = Instant::now() + QUICK;
+        let mut deadline = Instant::now() + QUICK;
         loop {
-            if let Message::Items { items, folders } = self.next(deadline, "list the items")? {
+            if let Message::Items { items, folders } = self.next(&mut deadline, "list the items")? {
                 return Ok((items, folders));
             }
         }
@@ -213,9 +221,9 @@ impl Conn {
             account: account.to_string(),
             id: id.to_string(),
         });
-        let deadline = Instant::now() + QUICK;
+        let mut deadline = Instant::now() + QUICK;
         loop {
-            if let Message::Item { item, .. } = self.next(deadline, "fetch the item")? {
+            if let Message::Item { item, .. } = self.next(&mut deadline, "fetch the item")? {
                 return Ok(item);
             }
         }
@@ -230,9 +238,9 @@ impl Conn {
         what: &str,
         mut decide: impl FnMut(Event) -> Option<Result<T, Error>>,
     ) -> Result<T, Error> {
-        let deadline = Instant::now() + timeout;
+        let mut deadline = Instant::now() + timeout;
         loop {
-            if let Message::Event { account: a, event } = self.next(deadline, what)?
+            if let Message::Event { account: a, event } = self.next(&mut deadline, what)?
                 && a == account
                 && let Some(answer) = decide(event)
             {
@@ -244,9 +252,9 @@ impl Conn {
     /// Stops the daemon and waits until it says so.
     pub fn shutdown(self) {
         self.send(Request::Shutdown);
-        let deadline = Instant::now() + STARTUP;
+        let mut deadline = Instant::now() + STARTUP;
         while Instant::now() < deadline {
-            match self.next(deadline, "stop") {
+            match self.next(&mut deadline, "stop") {
                 Ok(_) => {}
                 Err(_) => break,
             }

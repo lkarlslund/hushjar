@@ -19,7 +19,7 @@ use hushjar_core::vault::{Item, ItemKind, Vault};
 use hushjar_core::webauthn::Cancel;
 use serde::{Deserialize, Serialize};
 
-use crate::ssh::{self, Bridge, Prompt, Status as SshStatus};
+use crate::ssh::{self, AskMode, Bridge, Prompt, Status as SshStatus};
 use crate::worker::{Command, Event, Origin, Second, Worker};
 
 /// The daemon's number for a connected client.
@@ -53,8 +53,8 @@ pub enum Request {
     ReloadSettings,
     /// Every "ask the first time" SSH key asks again.
     ForgetSshApprovals,
-    /// The user's answer to [`Message::SshPrompt`].
-    AnswerSshPrompt { id: u64, allow: bool },
+    /// The user's answer to [`Message::Ask`].
+    Answer { id: u64, allow: bool },
     /// Stops the daemon. Its accounts go with it, locked.
     Shutdown,
 }
@@ -64,6 +64,10 @@ pub enum Request {
 pub struct AccountInfo {
     pub profile: Profile,
     pub unlocked: bool,
+    /// What the command line does with this unlocked account needs the
+    /// app's OK; typing the master password into `huja` lifts that.
+    #[serde(default)]
+    pub asks: bool,
 }
 
 /// What `huja list` shows of an item: no secrets.
@@ -143,15 +147,18 @@ pub enum Message {
     Denied { message: String },
     /// The SSH agent's state, sent to subscribers when it changes.
     SshStatus(SshStatus),
-    /// A program wants to use an SSH key: ask the user and answer with
-    /// [`Request::AnswerSshPrompt`].
-    SshPrompt {
+    /// A program wants to use an SSH key, or `huja` an item: ask the user
+    /// and answer with [`Request::Answer`].
+    Ask {
         id: u64,
         text: String,
         details: String,
     },
-    /// The prompt was answered (perhaps by another app) or timed out.
-    SshPromptDone { id: u64 },
+    /// The question was answered (perhaps by another app) or timed out.
+    AskDone { id: u64 },
+    /// To a command-line client: the request waits for the user's OK in
+    /// the app.
+    Asking,
     /// The daemon is stopping.
     Closing,
 }
@@ -161,6 +168,8 @@ enum Input {
     Connect {
         client: ClientId,
         outbox: Sender<Message>,
+        /// The client's process, when the system says.
+        pid: Option<u32>,
     },
     Disconnect {
         client: ClientId,
@@ -416,6 +425,43 @@ fn idle_limit(store: &Store) -> Option<Duration> {
 }
 
 const CLI_OFF: &str = "Command-line access is turned off in Hushjar's settings";
+const CLI_NO_APP: &str = "this needs your OK in Hushjar's window, which isn't open; \
+     run huja unlock to use the account without asking";
+const CLI_REFUSED: &str = "not allowed in Hushjar's window";
+const CLI_UNANSWERED: &str = "no answer in Hushjar's window";
+
+/// When the command line must ask the app before it reads or changes an
+/// item (default: never).
+fn command_line_asks(store: &Store) -> AskMode {
+    store
+        .read_settings()
+        .get("prefs")
+        .and_then(|p| p.get("cli_ask"))
+        .and_then(serde_json::Value::as_str)
+        .map_or(AskMode::Always, |text| {
+            AskMode::parse_or(text, AskMode::Always)
+        })
+}
+
+/// A question waiting for the app's answer.
+struct Pending {
+    text: String,
+    details: String,
+    deadline: Instant,
+    asker: Asker,
+}
+
+enum Asker {
+    /// The SSH agent, waiting in its own thread.
+    Ssh(Prompt),
+    /// A command-line client's request, carried out once allowed. `key`
+    /// (account, item) is what "first time" remembers.
+    Cli {
+        client: ClientId,
+        request: Request,
+        key: (String, String),
+    },
+}
 
 struct Dispatcher {
     store: Arc<Store>,
@@ -433,9 +479,18 @@ struct Dispatcher {
     last_use: Instant,
     ssh: ssh::Host,
     ssh_status: SshStatus,
-    /// SSH approvals waiting for the app's answer.
-    prompts: HashMap<u64, Prompt>,
+    /// Questions waiting for the app's answer.
+    prompts: HashMap<u64, Pending>,
     next_prompt: u64,
+    /// Each client's process, for the questions about its requests.
+    pids: HashMap<ClientId, u32>,
+    /// Accounts whose master password was typed into the command line
+    /// since they unlocked: it may use them without asking.
+    vouched: HashSet<String>,
+    /// (account, item) the user allowed the command line, for "first
+    /// time"; and the mode they were allowed under.
+    cli_allowed: HashSet<(String, String)>,
+    cli_mode: AskMode,
     /// How many apps are subscribed, for [`Daemon::app_running`].
     apps: Arc<AtomicUsize>,
 }
@@ -480,16 +535,27 @@ impl Dispatcher {
     }
 
     fn disconnect(&mut self, client: ClientId) {
-        self.clients.remove(&client);
+        if self.clients.remove(&client).is_none() {
+            return;
+        }
         self.sign_ins.remove(&client);
         self.subscribers.remove(&client);
         self.apps.store(self.subscribers.len(), Ordering::SeqCst);
         self.key_cancels.remove(&client);
-        // Nobody is left to answer.
-        if self.subscribers.is_empty() {
-            for (_, prompt) in self.prompts.drain() {
-                prompt.answer(false);
-            }
+        self.pids.remove(&client);
+        // Nobody is left to answer; and nobody waits for what this client
+        // asked.
+        let gone: Vec<u64> = self
+            .prompts
+            .iter()
+            .filter(|(_, p)| {
+                self.subscribers.is_empty()
+                    || matches!(p.asker, Asker::Cli { client: c, .. } if c == client)
+            })
+            .map(|(id, _)| *id)
+            .collect();
+        for id in gone {
+            self.answer_prompt(id, false, CLI_NO_APP);
         }
     }
 
@@ -518,25 +584,167 @@ impl Dispatcher {
     /// An SSH key needs an approval: the apps ask the user. Without an app
     /// there is nobody to ask, and the request is refused.
     fn prompt(&mut self, prompt: Prompt) {
+        self.ask(Pending {
+            text: prompt.text.clone(),
+            details: prompt.details.clone(),
+            deadline: prompt.deadline,
+            asker: Asker::Ssh(prompt),
+        });
+    }
+
+    /// Puts a question to the apps, or refuses it when there is none.
+    fn ask(&mut self, pending: Pending) {
         if self.subscribers.is_empty() {
-            prompt.answer(false);
+            self.refuse(pending.asker, CLI_NO_APP);
             return;
         }
         let id = self.next_prompt;
         self.next_prompt += 1;
-        let (text, details) = (prompt.text.clone(), prompt.details.clone());
-        self.prompts.insert(id, prompt);
-        self.tell_subscribers(|| Message::SshPrompt {
+        let (text, details) = (pending.text.clone(), pending.details.clone());
+        self.prompts.insert(id, pending);
+        self.tell_subscribers(|| Message::Ask {
             id,
             text: text.clone(),
             details: details.clone(),
         });
     }
 
-    fn answer_prompt(&mut self, id: u64, allow: bool) {
-        if let Some(prompt) = self.prompts.remove(&id) {
-            prompt.answer(allow);
-            self.tell_subscribers(|| Message::SshPromptDone { id });
+    fn refuse(&mut self, asker: Asker, message: &str) {
+        match asker {
+            Asker::Ssh(prompt) => prompt.answer(false),
+            Asker::Cli {
+                client, request, ..
+            } => self.deny(client, &request, message),
+        }
+    }
+
+    /// Turns down a request: [`Message::Denied`], or a failure event for
+    /// an account command.
+    fn deny(&mut self, client: ClientId, request: &Request, message: &str) {
+        let message = message.to_string();
+        if let Request::Account { account, .. } = request {
+            let event = Event::Failed { message };
+            self.send_event(client, &account.clone(), event);
+        } else {
+            self.send(client, Message::Denied { message });
+        }
+    }
+
+    /// `refusal`: what a refused command-line request hears.
+    fn answer_prompt(&mut self, id: u64, allow: bool, refusal: &str) {
+        let Some(pending) = self.prompts.remove(&id) else {
+            return;
+        };
+        self.tell_subscribers(|| Message::AskDone { id });
+        match pending.asker {
+            Asker::Ssh(prompt) => prompt.answer(allow),
+            Asker::Cli {
+                client,
+                request,
+                key,
+            } if allow => {
+                if self.cli_mode == AskMode::FirstTime {
+                    self.cli_allowed.insert(key);
+                }
+                self.handle(client, request);
+            }
+            asker => self.refuse(asker, refusal),
+        }
+    }
+
+    /// Lets a command-line request through, turns it down, or asks the
+    /// app first. `None` when it was dealt with here.
+    fn check_command_line(&mut self, client: ClientId, request: Request) -> Option<Request> {
+        let app = self.subscribers.contains(&client);
+        let key = match &request {
+            Request::List if !command_line_allowed(&self.store) => {
+                self.deny(client, &request, CLI_OFF);
+                return None;
+            }
+            Request::Get { account, id } => (account.clone(), id.clone()),
+            Request::Account { account, command } if !app => match command {
+                Command::Save(item) => (account.clone(), item.id.clone()),
+                Command::Trash(id) | Command::Restore(id) | Command::Delete(id) => {
+                    (account.clone(), id.clone())
+                }
+                Command::CreateFolder(_) => (account.clone(), String::new()),
+                _ => return Some(request),
+            },
+            _ => return Some(request),
+        };
+        if !command_line_allowed(&self.store) {
+            self.deny(client, &request, CLI_OFF);
+            return None;
+        }
+        let mode = command_line_asks(&self.store);
+        if mode != self.cli_mode {
+            self.cli_mode = mode;
+            self.cli_allowed.clear();
+        }
+        if app
+            || mode == AskMode::Always
+            || self.vouched.contains(&key.0)
+            || mode == AskMode::FirstTime && self.cli_allowed.contains(&key)
+        {
+            return Some(request);
+        }
+        if self.subscribers.is_empty() {
+            self.deny(client, &request, CLI_NO_APP);
+            return None;
+        }
+        let text = self.describe_command_line(&request);
+        let details = self
+            .pids
+            .get(&client)
+            .map(|pid| ssh::details(&hushjar_agent::describe_process(*pid)))
+            .unwrap_or_default();
+        self.send(client, Message::Asking);
+        self.ask(Pending {
+            text,
+            details,
+            deadline: Instant::now() + ssh::PROMPT_TIMEOUT,
+            asker: Asker::Cli {
+                client,
+                request,
+                key,
+            },
+        });
+        None
+    }
+
+    /// The question about a command-line request, as the app shows it.
+    fn describe_command_line(&self, request: &Request) -> String {
+        let entry = |account: &str| self.accounts.iter().find(|a| a.profile.id == account);
+        let name = |account: &str, id: &str| {
+            entry(account)
+                .and_then(|a| a.known.vault.as_ref())
+                .and_then(|v| v.item(id))
+                .map(|i| format!("\u{201c}{}\u{201d}", i.name))
+                .unwrap_or_else(|| "an item".into())
+        };
+        let (account, what) = match request {
+            Request::Get { account, id } => (account, format!("read {}", name(account, id))),
+            Request::Account { account, command } => {
+                let what = match command {
+                    Command::Save(item) if name(account, &item.id) == "an item" => {
+                        format!("add \u{201c}{}\u{201d}", item.name)
+                    }
+                    Command::Save(item) => format!("change {}", name(account, &item.id)),
+                    Command::Trash(id) => format!("move {} to the trash", name(account, id)),
+                    Command::Restore(id) => format!("restore {}", name(account, id)),
+                    Command::Delete(id) => format!("delete {} for good", name(account, id)),
+                    Command::CreateFolder(folder) => {
+                        format!("create the folder \u{201c}{folder}\u{201d}")
+                    }
+                    _ => "use the vault".into(),
+                };
+                (account, what)
+            }
+            _ => return "huja wants to use the vault".into(),
+        };
+        match entry(account) {
+            Some(a) => format!("huja wants to {what} ({})", a.profile.email),
+            None => format!("huja wants to {what}"),
         }
     }
 
@@ -550,7 +758,7 @@ impl Dispatcher {
             .map(|(id, _)| *id)
             .collect();
         for id in expired {
-            self.answer_prompt(id, false);
+            self.answer_prompt(id, false, CLI_UNANSWERED);
         }
     }
 
@@ -564,14 +772,23 @@ impl Dispatcher {
         }
     }
 
-    fn connect(&mut self, client: ClientId, outbox: Sender<Message>) {
+    fn connect(&mut self, client: ClientId, outbox: Sender<Message>, pid: Option<u32>) {
         self.clients.insert(client, outbox);
+        if let Some(pid) = pid {
+            self.pids.insert(client, pid);
+        }
+        let asking =
+            command_line_asks(&self.store) != AskMode::Always && command_line_allowed(&self.store);
         let accounts = self
             .accounts
             .iter()
-            .map(|a| AccountInfo {
-                profile: a.profile.clone(),
-                unlocked: a.known.vault.is_some(),
+            .map(|a| {
+                let unlocked = a.known.vault.is_some();
+                AccountInfo {
+                    profile: a.profile.clone(),
+                    unlocked,
+                    asks: unlocked && asking && !self.vouched.contains(&a.profile.id),
+                }
             })
             .collect();
         let app_running = !self.subscribers.is_empty();
@@ -622,6 +839,15 @@ impl Dispatcher {
 
     /// Returns false when the daemon should stop.
     fn request(&mut self, client: ClientId, request: Request) -> bool {
+        match self.check_command_line(client, request) {
+            Some(request) => self.handle(client, request),
+            None => true,
+        }
+    }
+
+    /// Carries out a request that may go ahead. False when the daemon
+    /// should stop.
+    fn handle(&mut self, client: ClientId, request: Request) -> bool {
         match request {
             Request::Account {
                 account,
@@ -681,7 +907,7 @@ impl Dispatcher {
                 let waiting: Vec<Message> = self
                     .prompts
                     .iter()
-                    .map(|(id, p)| Message::SshPrompt {
+                    .map(|(id, p)| Message::Ask {
                         id: *id,
                         text: p.text.clone(),
                         details: p.details.clone(),
@@ -696,31 +922,18 @@ impl Dispatcher {
                 self.offer_ssh_keys();
             }
             Request::ForgetSshApprovals => self.ssh.bridge.forget_approvals(),
-            Request::AnswerSshPrompt { id, allow } => self.answer_prompt(id, allow),
+            Request::Answer { id, allow } => self.answer_prompt(id, allow, CLI_REFUSED),
             Request::List => {
-                let message = if command_line_allowed(&self.store) {
-                    let (items, folders) = self.list();
-                    Message::Items { items, folders }
-                } else {
-                    Message::Denied {
-                        message: CLI_OFF.into(),
-                    }
-                };
-                self.send(client, message);
+                let (items, folders) = self.list();
+                self.send(client, Message::Items { items, folders });
             }
             Request::Get { account, id } => {
-                let message = if !command_line_allowed(&self.store) {
-                    Message::Denied {
-                        message: CLI_OFF.into(),
-                    }
-                } else {
-                    match self.get(&account, &id) {
-                        Ok(item) => Message::Item {
-                            account,
-                            item: Box::new(item),
-                        },
-                        Err(message) => Message::Denied { message },
-                    }
+                let message = match self.get(&account, &id) {
+                    Ok(item) => Message::Item {
+                        account,
+                        item: Box::new(item),
+                    },
+                    Err(message) => Message::Denied { message },
                 };
                 self.send(client, message);
             }
@@ -760,6 +973,7 @@ impl Dispatcher {
         if matches!(event, Event::Removed) {
             self.accounts.remove(index);
         }
+        self.learn_vouching(&account, origin, &event);
         if vault_changed {
             self.offer_ssh_keys();
         }
@@ -786,6 +1000,26 @@ impl Dispatcher {
                 }
                 self.send_event(origin, &account, event);
             }
+        }
+    }
+
+    /// A master password typed into the command line (to unlock, or to
+    /// vouch for an unlocked account) lets it use the account without
+    /// asking, until the account locks.
+    fn learn_vouching(&mut self, account: &str, origin: Origin, event: &Event) {
+        match event {
+            Event::Unlocked { .. } | Event::PasswordVerified => {
+                if origin.is_some_and(|c| {
+                    self.clients.contains_key(&c) && !self.subscribers.contains(&c)
+                }) {
+                    self.vouched.insert(account.to_string());
+                }
+            }
+            Event::Locked | Event::LoggedOutByServer | Event::Removed => {
+                self.vouched.remove(account);
+                self.cli_allowed.retain(|(a, _)| a != account);
+            }
+            _ => {}
         }
     }
 
@@ -866,7 +1100,11 @@ impl Dispatcher {
                 Err(RecvTimeoutError::Disconnected) => break,
             };
             match input {
-                Input::Connect { client, outbox } => self.connect(client, outbox),
+                Input::Connect {
+                    client,
+                    outbox,
+                    pid,
+                } => self.connect(client, outbox, pid),
                 Input::Disconnect { client } => {
                     self.disconnect(client);
                     if self.subscribers.is_empty() {
@@ -887,8 +1125,9 @@ impl Dispatcher {
                 Input::Prompt(prompt) => self.prompt(prompt),
             }
         }
-        for (_, prompt) in self.prompts.drain() {
-            prompt.answer(false);
+        let open: Vec<u64> = self.prompts.keys().copied().collect();
+        for id in open {
+            self.answer_prompt(id, false, CLI_NO_APP);
         }
         for outbox in self.clients.values() {
             let _ = outbox.send(Message::Closing);
@@ -942,6 +1181,10 @@ impl Daemon {
             ssh_status,
             prompts: HashMap::new(),
             next_prompt: 1,
+            pids: HashMap::new(),
+            vouched: HashSet::new(),
+            cli_allowed: HashSet::new(),
+            cli_mode: AskMode::Always,
             apps: apps.clone(),
         };
         for profile in store.profiles() {
@@ -972,9 +1215,19 @@ impl Daemon {
     /// Connects a client in this process. The first message is
     /// [`Message::Welcome`].
     pub fn connect(&self) -> (Client, Receiver<Message>) {
+        self.connect_from(None)
+    }
+
+    /// Connects a client in process `pid` (the socket server says which),
+    /// so that questions about its requests can show what it is.
+    pub fn connect_from(&self, pid: Option<u32>) -> (Client, Receiver<Message>) {
         let id = self.next_client.fetch_add(1, Ordering::Relaxed);
         let (outbox, messages) = channel();
-        let _ = self.input.send(Input::Connect { client: id, outbox });
+        let _ = self.input.send(Input::Connect {
+            client: id,
+            outbox,
+            pid,
+        });
         let client = Client {
             inner: Arc::new(ClientInner::Local {
                 id,
@@ -1108,26 +1361,196 @@ mod tests {
         daemon.input.send(Input::Prompt(prompt)).unwrap();
         let id = loop {
             match app_rx.recv().unwrap() {
-                Message::SshPrompt { id, text, .. } => {
+                Message::Ask { id, text, .. } => {
                     assert_eq!(text, "ssh wants a key");
                     break id;
                 }
                 _ => continue,
             }
         };
-        app.send(Request::AnswerSshPrompt { id, allow: true });
+        app.send(Request::Answer { id, allow: true });
         assert!(answer.recv().unwrap());
-        assert!(
-            matches!(app_rx.recv().unwrap(), Message::SshPromptDone { id: done } if done == id)
-        );
+        assert!(matches!(app_rx.recv().unwrap(), Message::AskDone { id: done } if done == id));
 
         // An app that goes away leaves its open prompts refused.
         let (prompt, answer) = Prompt::new("again");
         daemon.input.send(Input::Prompt(prompt)).unwrap();
-        while !matches!(app_rx.recv().unwrap(), Message::SshPrompt { .. }) {}
+        while !matches!(app_rx.recv().unwrap(), Message::Ask { .. }) {}
         drop(app);
         assert!(!answer.recv().unwrap());
         drop(cli);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A store with one (never unlocked) account, `acc-1`.
+    fn store_with_account(cli_ask: &str) -> (Arc<Store>, std::path::PathBuf) {
+        let (store, dir) = temp_store();
+        store
+            .save_profile(&Profile {
+                id: "acc-1".into(),
+                email: "someone@example.invalid".into(),
+                server: hushjar_core::api::Server::parse("bitwarden.eu").unwrap(),
+                kdf: hushjar_core::crypto::Kdf::Pbkdf2 {
+                    iterations: 600_000,
+                },
+                user_id: "u".into(),
+                encrypted_user_key: "2.x|y|z".into(),
+                encrypted_private_key: None,
+                device: hushjar_core::api::Device::new(),
+                tint: [1, 2, 3],
+            })
+            .unwrap();
+        store
+            .write_settings(&serde_json::json!({"prefs": {"cli_ask": cli_ask}}))
+            .unwrap();
+        (store, dir)
+    }
+
+    fn get(account: &str) -> Request {
+        Request::Get {
+            account: account.into(),
+            id: "item-1".into(),
+        }
+    }
+
+    /// The next message other than events.
+    fn next(rx: &Receiver<Message>) -> Message {
+        loop {
+            match rx.recv_timeout(Duration::from_secs(5)).unwrap() {
+                Message::Event { .. } => continue,
+                message => return message,
+            }
+        }
+    }
+
+    fn denied(message: Message) -> String {
+        match message {
+            Message::Denied { message } => message,
+            _ => panic!("expected a refusal"),
+        }
+    }
+
+    #[test]
+    fn the_command_line_asks_only_when_told() {
+        let (store, dir) = store_with_account("always");
+        let daemon = Daemon::start_with(store, false);
+        let (cli, rx) = daemon.connect();
+        assert!(matches!(next(&rx), Message::Welcome { .. }));
+        // No asking: the request goes through (and finds the account locked).
+        cli.send(get("acc-1"));
+        assert_eq!(denied(next(&rx)), "The account is locked");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn asking_without_an_app_fails() {
+        let (store, dir) = store_with_account("every");
+        let daemon = Daemon::start_with(store, false);
+        let (cli, rx) = daemon.connect();
+        assert!(matches!(next(&rx), Message::Welcome { .. }));
+        cli.send(get("acc-1"));
+        assert_eq!(denied(next(&rx)), CLI_NO_APP);
+        // Changes ask too, and fail as the account's commands do.
+        cli.send(Request::Account {
+            account: "acc-1".into(),
+            command: Command::Trash("item-1".into()),
+        });
+        match rx.recv_timeout(Duration::from_secs(5)).unwrap() {
+            Message::Event {
+                event: Event::Failed { message },
+                ..
+            } => assert_eq!(message, CLI_NO_APP),
+            _ => panic!("expected a failure"),
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    fn ask_id(app_rx: &Receiver<Message>) -> (u64, String) {
+        loop {
+            if let Message::Ask { id, text, .. } = next(app_rx) {
+                return (id, text);
+            }
+        }
+    }
+
+    #[test]
+    fn the_app_answers_for_the_command_line() {
+        let (store, dir) = store_with_account("first");
+        let daemon = Daemon::start_with(store, false);
+        let (app, app_rx) = daemon.connect();
+        app.send(Request::Subscribe);
+        let (cli, rx) = daemon.connect();
+        assert!(matches!(next(&rx), Message::Welcome { .. }));
+
+        cli.send(get("acc-1"));
+        assert!(matches!(next(&rx), Message::Asking));
+        let (id, text) = ask_id(&app_rx);
+        assert_eq!(text, "huja wants to read an item (someone@example.invalid)");
+        app.send(Request::Answer { id, allow: false });
+        assert_eq!(denied(next(&rx)), CLI_REFUSED);
+
+        cli.send(get("acc-1"));
+        assert!(matches!(next(&rx), Message::Asking));
+        let (id, _) = ask_id(&app_rx);
+        app.send(Request::Answer { id, allow: true });
+        assert_eq!(denied(next(&rx)), "The account is locked");
+        // "First time": allowed once, the item is not asked about again.
+        cli.send(get("acc-1"));
+        assert_eq!(denied(next(&rx)), "The account is locked");
+
+        // A request whose client goes away is withdrawn from the app.
+        cli.send(Request::Get {
+            account: "acc-1".into(),
+            id: "item-2".into(),
+        });
+        assert!(matches!(next(&rx), Message::Asking));
+        let (id, _) = ask_id(&app_rx);
+        drop(cli);
+        drop(rx);
+        // The daemon notices when it next writes to the client; the
+        // in-process client notices at once.
+        loop {
+            if let Message::AskDone { id: done } = next(&app_rx) {
+                assert_eq!(done, id);
+                break;
+            }
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_password_typed_into_the_command_line_vouches_until_lock() {
+        let (store, dir) = store_with_account("every");
+        let daemon = Daemon::start_with(store, false);
+        let (app, app_rx) = daemon.connect();
+        app.send(Request::Subscribe);
+        let (cli, rx) = daemon.connect();
+        assert!(matches!(next(&rx), Message::Welcome { .. }));
+        let id_of = |client: &Client| match &*client.inner {
+            ClientInner::Local { id, .. } => *id,
+            ClientInner::Remote(_) => unreachable!(),
+        };
+        let worker = |origin, event| Input::Worker {
+            worker: 0,
+            origin: Some(origin),
+            event,
+        };
+        let verified = worker(id_of(&cli), Event::PasswordVerified);
+        daemon.input.send(verified).unwrap();
+        cli.send(get("acc-1"));
+        assert_eq!(denied(next(&rx)), "The account is locked");
+        daemon
+            .input
+            .send(worker(id_of(&cli), Event::Locked))
+            .unwrap();
+        // The app's own password checks vouch for nothing.
+        let verified = worker(id_of(&app), Event::PasswordVerified);
+        daemon.input.send(verified).unwrap();
+        cli.send(get("acc-1"));
+        assert!(matches!(next(&rx), Message::Asking));
+        let (id, _) = ask_id(&app_rx);
+        app.send(Request::Answer { id, allow: false });
+        assert_eq!(denied(next(&rx)), CLI_REFUSED);
         let _ = std::fs::remove_dir_all(dir);
     }
 

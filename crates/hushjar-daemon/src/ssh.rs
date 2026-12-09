@@ -35,10 +35,16 @@ impl AskMode {
     }
 
     pub fn parse(text: &str) -> Self {
+        Self::parse_or(text, AskMode::FirstTime)
+    }
+
+    /// Like [`AskMode::parse`], with `default` for anything else.
+    pub fn parse_or(text: &str, default: AskMode) -> Self {
         match text {
             "always" => AskMode::Always,
+            "first" => AskMode::FirstTime,
             "every" => AskMode::EveryTime,
-            _ => AskMode::FirstTime,
+            _ => default,
         }
     }
 
@@ -362,7 +368,7 @@ const MAX_SHOWN: usize = 300;
 ///
 /// The program path comes from the system; command lines are what the
 /// processes say about themselves.
-fn details(peer: &hushjar_agent::PeerInfo) -> String {
+pub(crate) fn details(peer: &hushjar_agent::PeerInfo) -> String {
     let mut lines = Vec::new();
     if let Some(exe) = &peer.exe {
         lines.push(format!("Program: {}", home_relative(exe)));

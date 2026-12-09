@@ -14,8 +14,7 @@ pub(super) struct Prompt {
 
 impl Prompt {
     pub fn answer(&self, allow: bool) {
-        self.client
-            .send(Request::AnswerSshPrompt { id: self.id, allow });
+        self.client.send(Request::Answer { id: self.id, allow });
     }
 }
 

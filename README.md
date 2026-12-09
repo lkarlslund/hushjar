@@ -65,7 +65,10 @@ huja lock
 
 When the app isn't running, `huja` starts a background service that keeps the
 accounts unlocked until they lock after your "Lock after" time, or until
-`huja lock`. You can turn command-line access off in Settings. `huja help` lists
+`huja lock`. You can turn command-line access off in Settings, or have
+Hushjar ask in its window before `huja` reads or changes an item; a master
+password typed into `huja unlock` skips the asking, so it also works over
+SSH. `huja help` lists
 every command.
 
 ## Install

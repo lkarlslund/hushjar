@@ -720,15 +720,16 @@ fn add_blank_website(item: &mut Item) {
 fn handle_message(win: &AppWindow, st: &Shared, message: Message) {
     match message {
         Message::SshStatus(status) => ssh_status(win, st, status),
-        Message::SshPrompt { id, text, details } => show_prompt(win, st, id, text, details),
-        Message::SshPromptDone { id } => prompt_done(win, st, id),
+        Message::Ask { id, text, details } => show_prompt(win, st, id, text, details),
+        Message::AskDone { id } => prompt_done(win, st, id),
         Message::Show => {
             integration::set_window_visible(win, st, true);
         }
         Message::Welcome { .. }
         | Message::Items { .. }
         | Message::Item { .. }
-        | Message::Denied { .. } => {}
+        | Message::Denied { .. }
+        | Message::Asking => {}
         Message::Event { account, event } => handle_event(win, st, &account, event),
         Message::AccountAdded { profile } => {
             {

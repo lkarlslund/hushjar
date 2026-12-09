@@ -197,6 +197,7 @@ fn status(ctx: &Ctx, out: &mut impl Write) -> Result<(), Error> {
                 .map(|profile| AccountInfo {
                     profile,
                     unlocked: false,
+                    asks: false,
                 })
                 .collect()
         }
@@ -228,11 +229,21 @@ fn unlocked(ctx: &Ctx) -> Result<(), Error> {
 }
 
 /// Asks for each account's master password and unlocks it, three tries
-/// each.
+/// each. An account the app has unlocked, and asks about, is vouched for
+/// instead: once its password is typed here, huja may use it without
+/// asking.
 fn unlock_accounts(ctx: &Ctx, conn: &Conn, accounts: &[AccountInfo]) -> Result<(), Error> {
-    for account in accounts.iter().filter(|a| !a.unlocked) {
+    for account in accounts.iter().filter(|a| !a.unlocked || a.asks) {
         let id = &account.profile.id;
-        let prompt = format!("Master password for {}: ", describe(account));
+        let vouch = account.unlocked;
+        let prompt = if vouch {
+            format!(
+                "Master password for {} (so huja needn't ask Hushjar's window): ",
+                describe(account)
+            )
+        } else {
+            format!("Master password for {}: ", describe(account))
+        };
         let mut last = String::new();
         let mut done = false;
         for _ in 0..3 {
@@ -244,9 +255,20 @@ fn unlock_accounts(ctx: &Ctx, conn: &Conn, accounts: &[AccountInfo]) -> Result<(
             if password.is_empty() {
                 return Err(Error::msg("no password given"));
             }
-            conn.command(id, Command::Unlock { password });
+            conn.command(
+                id,
+                if vouch {
+                    Command::VerifyPassword { password }
+                } else {
+                    Command::Unlock { password }
+                },
+            );
             let unlocked = conn.wait(id, SLOW, "unlock", |event| match event {
-                Event::Unlocked { .. } => Some(Ok(true)),
+                Event::Unlocked { .. } | Event::PasswordVerified => Some(Ok(true)),
+                Event::PasswordRejected => {
+                    last = "wrong master password".into();
+                    Some(Ok(false))
+                }
                 Event::Failed { message } => {
                     last = message;
                     Some(Ok(false))

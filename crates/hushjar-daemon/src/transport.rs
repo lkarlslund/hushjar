@@ -368,6 +368,21 @@ mod imp {
         }
     }
 
+    /// The peer's process, where the system says.
+    fn peer_pid(stream: &UnixStream) -> Option<u32> {
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        {
+            rustix::net::sockopt::socket_peercred(stream)
+                .ok()
+                .and_then(|c| u32::try_from(rustix::process::Pid::as_raw(Some(c.pid))).ok())
+        }
+        #[cfg(not(any(target_os = "linux", target_os = "android")))]
+        {
+            let _ = stream;
+            None
+        }
+    }
+
     pub struct Listener {
         path: PathBuf,
         id: (u64, u64),
@@ -444,7 +459,7 @@ mod imp {
         if !matches!(same, Ok(true)) || reader.set_read_timeout(None).is_err() {
             return;
         }
-        let (client, messages) = daemon.connect();
+        let (client, messages) = daemon.connect_from(peer_pid(&reader));
         let _ = std::thread::Builder::new()
             .name("hushjar-daemon-out".into())
             .spawn(move || serve_messages(writer, messages));
@@ -591,7 +606,8 @@ mod imp {
         if !matches!(same, Ok(true)) {
             return;
         }
-        let (client, messages) = daemon.connect();
+        let pid = pipe.client_process_id().ok().filter(|&pid| pid != 0);
+        let (client, messages) = daemon.connect_from(pid);
         while !stop.load(Ordering::SeqCst) {
             let mut idle = true;
             match read_some(&mut pipe, &mut frames) {
