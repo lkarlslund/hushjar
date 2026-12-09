@@ -31,13 +31,14 @@ build() {
     export RUSTUP_TOOLCHAIN=stable
     export CARGO_TARGET_DIR=target
     export HUSHJAR_VERSION="${HUSHJAR_VERSION:-$pkgver}"
-    cargo build --frozen --release -p hushjar
+    cargo build --frozen --release -p hushjar -p hushjar-cli
 }
 
 package() {
     cd "$pkgname-$pkgver"
     local id=io.github.lkarlslund.Hushjar
     install -Dm0755 target/release/hushjar "$pkgdir/usr/bin/hushjar"
+    install -Dm0755 target/release/hj "$pkgdir/usr/bin/hj"
     install -Dm0644 "packaging/linux/$id.desktop" "$pkgdir/usr/share/applications/$id.desktop"
     install -Dm0644 "packaging/linux/$id.svg" "$pkgdir/usr/share/icons/hicolor/scalable/apps/$id.svg"
     install -Dm0644 "packaging/linux/$id.policy" "$pkgdir/usr/share/polkit-1/actions/$id.policy"

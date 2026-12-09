@@ -19,13 +19,14 @@ $arch = @{ x86_64 = 'amd64'; aarch64 = 'arm64' }[$rustArch]
 $name = "hushjar-$version-windows-$arch"
 
 if (-not $NoBuild) {
-    cargo build --release --locked -p hushjar
+    cargo build --release --locked -p hushjar -p hushjar-cli
     if ($LASTEXITCODE -ne 0) { throw 'cargo build failed' }
 }
 $stage = "dist\$name"
 Remove-Item -Recurse -Force $stage -ErrorAction SilentlyContinue
 New-Item -ItemType Directory -Force $stage | Out-Null
 Copy-Item target\release\hushjar.exe $stage
+Copy-Item target\release\hj.exe $stage
 Copy-Item README.md $stage
 $zip = "dist\$name.zip"
 Remove-Item -Force $zip -ErrorAction SilentlyContinue

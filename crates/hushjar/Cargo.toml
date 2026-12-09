@@ -35,6 +35,7 @@ priority = "optional"
 depends = "$auto, libegl1, libgl1, libwayland-client0, libwayland-egl1, libxkbcommon0, libxkbcommon-x11-0, libx11-6, libx11-xcb1, libxcb1, libxcursor1, libxi6, libxrender1, libdbus-1-3"
 assets = [
     ["target/release/hushjar", "usr/bin/", "755"],
+    ["target/release/hj", "usr/bin/", "755"],
     ["../../packaging/linux/io.github.lkarlslund.Hushjar.desktop", "usr/share/applications/", "644"],
     ["../../packaging/linux/io.github.lkarlslund.Hushjar.svg", "usr/share/icons/hicolor/scalable/apps/", "644"],
     ["../../packaging/linux/io.github.lkarlslund.Hushjar.policy", "usr/share/polkit-1/actions/", "644"],
