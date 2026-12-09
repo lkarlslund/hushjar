@@ -31,13 +31,58 @@ pub const APP_ID: &str = hushjar_daemon::APP_ID;
 
 /// Opens the account store in `root`, shows the window and runs the event
 /// loop until the app quits. The Slint backend must already be selected.
+///
+/// The accounts live in the daemon. When one is already running for this
+/// data folder (started by `hj`, or by another launch of the app), the app
+/// connects to it; otherwise it hosts the daemon itself and serves it on
+/// the socket for `hj`. A second launch of the app brings up the first
+/// one's window and ends.
 pub fn run(root: std::path::PathBuf) -> Result<(), Box<dyn std::error::Error>> {
-    let mut store = hushjar_core::store::Store::open(root)?;
+    use hushjar_daemon::daemon::{Daemon, Message, Request};
+    use hushjar_daemon::transport;
+
+    let mut store = hushjar_core::store::Store::open(root.clone())?;
     if let Some(keyring) = desktop::keyring::system() {
         store = store.with_keyring(keyring);
     }
-    let daemon = hushjar_daemon::daemon::Daemon::start(std::sync::Arc::new(store.clone()));
-    let app = app::App::new(store, daemon.connect())?;
+    // Android, and snapshot runs, keep the daemon to themselves.
+    let shared = cfg!(not(target_os = "android")) && std::env::var_os("HUSHJAR_SNAPSHOT_DIR").is_none();
+    let socket = shared
+        .then(|| {
+            let default = hushjar_core::store::default_root().is_some_and(|d| d == root);
+            transport::socket_path(&root, default)
+        })
+        .flatten();
+    let mut _hosted = None;
+    let (client, messages) = match socket.as_deref().map(transport::connect) {
+        Some(Ok(connection)) => connection,
+        _ => {
+            let daemon = Daemon::start(std::sync::Arc::new(store.clone()));
+            let listener = socket.as_deref().and_then(|path| {
+                transport::listen(&daemon, path)
+                    .map_err(|e| eprintln!("hushjar: no socket for hj: {e}"))
+                    .ok()
+            });
+            let connection = daemon.connect();
+            _hosted = Some((daemon, listener));
+            connection
+        }
+    };
+    let (accounts, app_running) = match messages.recv() {
+        Ok(Message::Welcome {
+            accounts,
+            app_running,
+        }) => (accounts, app_running),
+        _ => return Err("the Hushjar daemon did not answer".into()),
+    };
+    if app_running {
+        if !desktop::autostart::started_hidden() {
+            client.send(Request::Show);
+        }
+        return Ok(());
+    }
+    let profiles = accounts.into_iter().map(|a| a.profile).collect();
+    let app = app::App::new(store, client.clone(), profiles, messages)?;
 
     match std::env::var("HUSHJAR_COLOR_SCHEME").as_deref() {
         Ok("light") => app
@@ -64,5 +109,8 @@ pub fn run(root: std::path::PathBuf) -> Result<(), Box<dyn std::error::Error>> {
     }
     slint::run_event_loop_until_quit()?;
     app.forget_opened_files();
+    // Quitting the app locks everything and stops the daemon, wherever it
+    // runs; `hj` starts a fresh one when it needs it.
+    client.send(Request::Shutdown);
     Ok(())
 }

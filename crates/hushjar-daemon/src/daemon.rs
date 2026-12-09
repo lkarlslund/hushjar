@@ -37,6 +37,9 @@ pub enum Request {
     /// included: what the app needs. Without it a client hears only the
     /// answers to its own commands, and those without vaults.
     Subscribe,
+    /// Asks the subscribed app to bring its window up (a second launch of
+    /// the app does this, then quits).
+    Show,
     /// Lists the items of the unlocked accounts, without their secrets.
     /// Answered with [`Message::Items`] or [`Message::Denied`].
     List,
@@ -107,7 +110,13 @@ pub enum Message {
     /// The first message on every connection: the accounts there are, in
     /// order. For a subscriber their state follows as replayed
     /// [`Message::Event`]s.
-    Welcome { accounts: Vec<AccountInfo> },
+    Welcome {
+        accounts: Vec<AccountInfo>,
+        /// Whether an app (a subscriber) is connected already.
+        app_running: bool,
+    },
+    /// Bring the window up ([`Request::Show`]).
+    Show,
     /// Something happened to an account (the empty account is this
     /// client's sign-in worker).
     Event { account: String, event: Event },
@@ -435,7 +444,14 @@ impl Dispatcher {
                 unlocked: a.known.vault.is_some(),
             })
             .collect();
-        self.send(client, Message::Welcome { accounts });
+        let app_running = !self.subscribers.is_empty();
+        self.send(
+            client,
+            Message::Welcome {
+                accounts,
+                app_running,
+            },
+        );
     }
 
     fn list(&self) -> (Vec<ItemSummary>, Vec<FolderSummary>) {
@@ -518,6 +534,12 @@ impl Dispatcher {
             Request::CancelSecurityKey => {
                 if let Some(cancel) = self.key_cancels.remove(&client) {
                     cancel.cancel();
+                }
+            }
+            Request::Show => {
+                let subscribers: Vec<ClientId> = self.subscribers.iter().copied().collect();
+                for subscriber in subscribers {
+                    self.send(subscriber, Message::Show);
                 }
             }
             Request::Subscribe => {
@@ -864,7 +886,7 @@ mod tests {
         let daemon = Daemon::start(store);
         let (a, a_rx) = daemon.connect();
         let (_b, b_rx) = daemon.connect();
-        assert!(matches!(a_rx.recv().unwrap(), Message::Welcome { accounts } if accounts.is_empty()));
+        assert!(matches!(a_rx.recv().unwrap(), Message::Welcome { accounts, .. } if accounts.is_empty()));
         assert!(matches!(b_rx.recv().unwrap(), Message::Welcome { .. }));
         // A command for an account that is not there fails for that client only.
         a.command("nobody", Command::Sync);

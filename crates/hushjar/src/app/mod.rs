@@ -298,7 +298,9 @@ fn pump(messages: Receiver<Message>) {
     std::thread::Builder::new()
         .name("hushjar-daemon-messages".into())
         .spawn(move || {
-            while let Ok(message) = messages.recv() {
+            loop {
+                // A connection that ends without a word counts as closing.
+                let message = messages.recv().unwrap_or(Message::Closing);
                 let closing = matches!(message, Message::Closing);
                 let _ = slint::invoke_from_event_loop(move || {
                     CONTEXT.with(|c| {
@@ -412,19 +414,17 @@ impl State {
 }
 
 impl App {
-    /// Builds the window for the daemon connection `(client, messages)`.
-    /// The daemon's welcome names the accounts; their state follows as
-    /// events, handled once the event loop runs.
+    /// Builds the window for a daemon connection whose welcome named
+    /// `profiles`. Their state follows as events, handled once the event
+    /// loop runs.
     pub fn new(
         store: Store,
-        (client, messages): (Client, Receiver<Message>),
+        client: Client,
+        profiles: Vec<Profile>,
+        messages: Receiver<Message>,
     ) -> Result<Self, Box<dyn std::error::Error>> {
         let window = AppWindow::new()?;
         let store = Arc::new(store);
-        let profiles: Vec<Profile> = match messages.recv() {
-            Ok(Message::Welcome { accounts }) => accounts.into_iter().map(|a| a.profile).collect(),
-            _ => return Err("the Hushjar daemon did not answer".into()),
-        };
         // The accounts' state follows as events.
         client.send(Request::Subscribe);
         let mut accounts: Vec<AccountState> = profiles
@@ -731,6 +731,9 @@ fn add_blank_website(item: &mut Item) {
 
 fn handle_message(win: &AppWindow, st: &Shared, message: Message) {
     match message {
+        Message::Show => {
+            integration::set_window_visible(win, st, true);
+        }
         Message::Welcome { .. }
         | Message::Items { .. }
         | Message::Item { .. }

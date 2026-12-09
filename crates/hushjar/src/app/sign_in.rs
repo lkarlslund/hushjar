@@ -265,9 +265,13 @@ fn use_security_key(win: &AppWindow, st: &Shared, remember: bool) {
 }
 
 fn stop_security_key(win: &AppWindow, st: &Shared) {
-    if let Some(cancel) = st.borrow_mut().sign_in.key_cancel.take() {
+    let mut state = st.borrow_mut();
+    if let Some(cancel) = state.sign_in.key_cancel.take() {
         cancel.cancel();
+        // A daemon in another process has its own copy of the flag.
+        state.client.send(Request::CancelSecurityKey);
     }
+    drop(state);
     render_sign_in(win, st);
 }
 
@@ -327,6 +331,7 @@ pub(super) fn cancel_sign_in(win: &AppWindow, st: &Shared) {
         let mut state = st.borrow_mut();
         if let Some(cancel) = state.sign_in.key_cancel.take() {
             cancel.cancel();
+            state.client.send(Request::CancelSecurityKey);
         }
         if (state.sign_in.stage == DEVICE_LOGIN || state.sign_in.via_device)
             && let Some(tx) = flow_tx(&mut state)
