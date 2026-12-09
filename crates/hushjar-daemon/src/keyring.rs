@@ -12,9 +12,16 @@ use std::sync::Arc;
 use hushjar_core::keyring::Keyring;
 
 /// The system keyring, where the platform has one.
+/// Whether this runs inside a Flatpak sandbox, where the keyring is reached
+/// through a portal instead.
+#[cfg(target_os = "linux")]
+fn in_flatpak() -> bool {
+    std::path::Path::new("/.flatpak-info").exists()
+}
+
 #[cfg(target_os = "linux")]
 pub fn system() -> Option<Arc<dyn Keyring>> {
-    (!super::in_flatpak()).then(|| Arc::new(imp::SecretService) as Arc<dyn Keyring>)
+    (!in_flatpak()).then(|| Arc::new(imp::SecretService) as Arc<dyn Keyring>)
 }
 
 #[cfg(any(windows, target_os = "macos"))]

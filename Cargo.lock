@@ -2487,7 +2487,6 @@ version = "0.1.0"
 dependencies = [
  "arboard",
  "async-channel",
- "core-foundation",
  "embed-resource",
  "futures-lite",
  "getrandom 0.4.3",
@@ -2504,9 +2503,6 @@ dependencies = [
  "slint",
  "slint-build",
  "thiserror 2.0.21",
- "ureq",
- "uuid",
- "windows-sys 0.61.2",
  "zbus",
  "zeroize",
 ]
@@ -2565,6 +2561,8 @@ dependencies = [
 name = "hushjar-daemon"
 version = "0.1.0"
 dependencies = [
+ "core-foundation",
+ "futures-lite",
  "getrandom 0.4.3",
  "hushjar-core",
  "interprocess",
@@ -2574,6 +2572,8 @@ dependencies = [
  "ureq",
  "uuid",
  "widestring",
+ "windows-sys 0.61.2",
+ "zbus",
  "zeroize",
 ]
 

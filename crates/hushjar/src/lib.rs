@@ -27,7 +27,7 @@ use hushjar_daemon::exchange;
 
 /// The application ID: the Wayland app ID and X11 window class, matching
 /// the desktop entry and icon names in `packaging/linux`.
-pub const APP_ID: &str = "io.github.lkarlslund.Hushjar";
+pub const APP_ID: &str = hushjar_daemon::APP_ID;
 
 /// Opens the account store in `root`, shows the window and runs the event
 /// loop until the app quits. The Slint backend must already be selected.
