@@ -34,6 +34,7 @@ const TOKEN_WAIT: Duration = Duration::from_secs(30);
 
 mod items;
 
+#[derive(serde::Serialize, serde::Deserialize)]
 pub enum Command {
     SignIn(Box<SignInRequest>),
     SendEmailCode {
@@ -137,8 +138,11 @@ pub enum Command {
     DeleteSend(String),
     /// From the notification listener: asks for a current access token.
     /// Answered with `None` when there is no session or no token to be had.
+    /// Internal to the worker, like `Remote`: never sent between processes.
+    #[serde(skip)]
     Token(Sender<Option<Zeroizing<String>>>),
     /// From the notification listener: something the server announced.
+    #[serde(skip)]
     Remote(Notification),
     // Item and folder actions; see `items`.
     Archive(String),
@@ -187,7 +191,7 @@ pub enum Command {
 
 /// What happened, for the UI. `vault` copies are the decrypted state after
 /// the change.
-#[derive(Clone)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub enum Event {
     /// The vault changed through another client of the daemon; the worker
     /// never sends this itself.

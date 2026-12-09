@@ -17,6 +17,7 @@ use zeroize::Zeroizing;
 use super::{Event, describe};
 
 /// The second step of a two-step login.
+#[derive(serde::Serialize, serde::Deserialize)]
 pub enum Second {
     /// A typed code: the method, the code, and whether to remember this
     /// device.
@@ -27,11 +28,15 @@ pub enum Second {
     SecurityKey {
         options: Value,
         remember: bool,
+        /// Not sent between processes: the daemon makes its own and
+        /// cancels it on [`crate::daemon::Request::CancelSecurityKey`].
+        #[serde(skip)]
         cancel: Cancel,
     },
 }
 
 /// One attempt at a password sign-in.
+#[derive(serde::Serialize, serde::Deserialize)]
 pub struct SignInRequest {
     pub server: Server,
     pub email: String,

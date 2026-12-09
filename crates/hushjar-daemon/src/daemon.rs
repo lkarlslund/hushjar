@@ -6,44 +6,110 @@
 //! get the messages as they are; the socket server (a later layer) turns
 //! them into frames.
 
-use std::collections::HashMap;
-use std::sync::Arc;
+use std::collections::{HashMap, HashSet};
+use std::sync::{Arc, Mutex};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 
 use hushjar_core::api::TwoFactorProvider;
 use hushjar_core::policy::Policies;
 use hushjar_core::store::{Profile, Store};
-use hushjar_core::vault::Vault;
+use hushjar_core::vault::{Item, ItemKind, Vault};
+use hushjar_core::webauthn::Cancel;
+use serde::{Deserialize, Serialize};
 
-use crate::worker::{Command, Event, Origin, Worker};
+use crate::worker::{Command, Event, Origin, Second, Worker};
 
 /// The daemon's number for a connected client.
 pub type ClientId = u64;
 
 /// What a client asks of the daemon.
+#[derive(Serialize, Deserialize)]
 pub enum Request {
     /// A command for an account's worker. The empty account is this
     /// client's sign-in worker, for adding an account.
     Account { account: String, command: Command },
     /// Starts a fresh sign-in worker for this client, replacing any it had.
     NewSignIn,
+    /// Stops waiting for the security key in this client's sign-in.
+    CancelSecurityKey,
+    /// Asks for every account's state and all changes from now on, vaults
+    /// included: what the app needs. Without it a client hears only the
+    /// answers to its own commands, and those without vaults.
+    Subscribe,
+    /// Lists the items of the unlocked accounts, without their secrets.
+    /// Answered with [`Message::Items`] or [`Message::Denied`].
+    List,
+    /// Asks for one item. Answered with [`Message::Item`] or
+    /// [`Message::Denied`].
+    Get { account: String, id: String },
     /// Stops the daemon. Its accounts go with it, locked.
     Shutdown,
+}
+
+/// An account as the welcome shows it.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct AccountInfo {
+    pub profile: Profile,
+    pub unlocked: bool,
+}
+
+/// What `hj list` shows of an item: no secrets.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ItemSummary {
+    /// The account's local ID.
+    pub account: String,
+    pub id: String,
+    pub kind: ItemKind,
+    pub name: String,
+    pub user: String,
+    /// The folder's name ("a/b" when nested), empty for none.
+    pub folder: String,
+    pub uris: Vec<String>,
+    pub has_totp: bool,
+}
+
+impl ItemSummary {
+    fn new(account: &str, vault: &Vault, item: &Item) -> Self {
+        let folder = item
+            .folder_id
+            .as_deref()
+            .and_then(|id| vault.folders.iter().find(|f| f.id == id))
+            .map(|f| f.name.clone())
+            .unwrap_or_default();
+        ItemSummary {
+            account: account.to_string(),
+            id: item.id.clone(),
+            kind: item.kind,
+            name: item.name.clone(),
+            user: item.login.username.clone(),
+            folder,
+            uris: item.login.uris.iter().map(|u| u.uri.clone()).collect(),
+            has_totp: !item.login.totp.is_empty(),
+        }
+    }
 }
 
 /// What the daemon tells a client. Most messages are events, so boxing
 /// them would only add an allocation each.
 #[allow(clippy::large_enum_variant)]
+#[derive(Serialize, Deserialize)]
 pub enum Message {
     /// The first message on every connection: the accounts there are, in
-    /// order. Their state follows as replayed [`Message::Event`]s.
-    Welcome { accounts: Vec<Profile> },
+    /// order. For a subscriber their state follows as replayed
+    /// [`Message::Event`]s.
+    Welcome { accounts: Vec<AccountInfo> },
     /// Something happened to an account (the empty account is this
     /// client's sign-in worker).
     Event { account: String, event: Event },
     /// Another client added an account. Its state follows as events.
     AccountAdded { profile: Box<Profile> },
+    /// The answer to [`Request::List`].
+    Items { items: Vec<ItemSummary> },
+    /// The answer to [`Request::Get`].
+    Item { account: String, item: Box<Item> },
+    /// A request this client may not make, or that cannot be answered now.
+    Denied { message: String },
     /// The daemon is stopping.
     Closing,
 }
@@ -219,6 +285,63 @@ fn vault_of(event: &Event) -> Option<&Vault> {
     }
 }
 
+/// The event with its vault left out, for clients that did not subscribe.
+fn without_vault(event: Event) -> Event {
+    let empty = Vault::default;
+    match event {
+        Event::Unlocked { synced_at, .. } => Event::Unlocked {
+            vault: empty(),
+            synced_at,
+        },
+        Event::Synced { synced_at, .. } => Event::Synced {
+            vault: empty(),
+            synced_at,
+        },
+        Event::SignedIn {
+            profile, synced_at, ..
+        } => Event::SignedIn {
+            profile,
+            vault: empty(),
+            synced_at,
+        },
+        Event::Saved { item, .. } => Event::Saved {
+            item,
+            vault: empty(),
+        },
+        Event::Changed { message, .. } => Event::Changed {
+            vault: empty(),
+            message,
+        },
+        Event::Imported { summary, .. } => Event::Imported {
+            summary,
+            vault: empty(),
+        },
+        Event::SendSaved { send, link, .. } => Event::SendSaved {
+            send,
+            vault: empty(),
+            link,
+        },
+        Event::ItemActionDone { message, .. } => Event::ItemActionDone {
+            vault: empty(),
+            message,
+        },
+        Event::Refreshed { .. } => Event::Refreshed { vault: empty() },
+        other => other,
+    }
+}
+
+/// Whether the user lets the command line read the vault (on by default).
+fn command_line_allowed(store: &Store) -> bool {
+    store
+        .read_settings()
+        .get("prefs")
+        .and_then(|p| p.get("cli_access"))
+        .and_then(serde_json::Value::as_bool)
+        .unwrap_or(true)
+}
+
+const CLI_OFF: &str = "Command-line access is turned off in Hushjar's settings";
+
 struct Dispatcher {
     store: Arc<Store>,
     input: Sender<Input>,
@@ -227,6 +350,10 @@ struct Dispatcher {
     clients: HashMap<ClientId, Sender<Message>>,
     /// Each client's sign-in worker and its number.
     sign_ins: HashMap<ClientId, (u64, Worker)>,
+    /// Clients that asked for everything ([`Request::Subscribe`]).
+    subscribers: HashSet<ClientId>,
+    /// The security key wait of each client's sign-in.
+    key_cancels: HashMap<ClientId, Cancel>,
 }
 
 impl Dispatcher {
@@ -244,6 +371,22 @@ impl Dispatcher {
         (id, worker)
     }
 
+    /// Sends an event, without vaults to clients that did not subscribe.
+    fn send_event(&mut self, client: ClientId, account: &str, event: Event) {
+        let event = if self.subscribers.contains(&client) {
+            event
+        } else {
+            without_vault(event)
+        };
+        self.send(
+            client,
+            Message::Event {
+                account: account.to_string(),
+                event,
+            },
+        );
+    }
+
     fn send(&mut self, client: ClientId, message: Message) {
         if let Some(outbox) = self.clients.get(&client)
             && outbox.send(message).is_err()
@@ -255,6 +398,8 @@ impl Dispatcher {
     fn disconnect(&mut self, client: ClientId) {
         self.clients.remove(&client);
         self.sign_ins.remove(&client);
+        self.subscribers.remove(&client);
+        self.key_cancels.remove(&client);
     }
 
     /// Sends a client an account's profile, or the welcome, then the
@@ -263,29 +408,67 @@ impl Dispatcher {
         let entry = &self.accounts[account];
         let id = entry.profile.id.clone();
         for event in entry.known.replay() {
-            self.send(
-                client,
-                Message::Event {
-                    account: id.clone(),
-                    event,
-                },
-            );
+            self.send_event(client, &id, event);
         }
     }
 
     fn connect(&mut self, client: ClientId, outbox: Sender<Message>) {
         self.clients.insert(client, outbox);
-        let accounts = self.accounts.iter().map(|a| a.profile.clone()).collect();
+        let accounts = self
+            .accounts
+            .iter()
+            .map(|a| AccountInfo {
+                profile: a.profile.clone(),
+                unlocked: a.known.vault.is_some(),
+            })
+            .collect();
         self.send(client, Message::Welcome { accounts });
-        for index in 0..self.accounts.len() {
-            self.introduce(client, index);
+    }
+
+    fn list(&self) -> Vec<ItemSummary> {
+        let mut items = Vec::new();
+        for a in &self.accounts {
+            if let Some(vault) = &a.known.vault {
+                items.extend(
+                    vault
+                        .items
+                        .iter()
+                        .filter(|i| !i.deleted)
+                        .map(|i| ItemSummary::new(&a.profile.id, vault, i)),
+                );
+            }
         }
+        items
+    }
+
+    fn get(&self, account: &str, id: &str) -> Result<Item, String> {
+        let entry = self
+            .accounts
+            .iter()
+            .find(|a| a.profile.id == account)
+            .ok_or("No such account")?;
+        let vault = entry.known.vault.as_ref().ok_or("The account is locked")?;
+        vault
+            .item(id)
+            .filter(|i| !i.deleted)
+            .cloned()
+            .ok_or_else(|| "No such item".into())
     }
 
     /// Returns false when the daemon should stop.
     fn request(&mut self, client: ClientId, request: Request) -> bool {
         match request {
-            Request::Account { account, command } => {
+            Request::Account {
+                account,
+                mut command,
+            } => {
+                // The security key wait is cancelled through the daemon: a
+                // client in another process cannot share the flag.
+                if let Command::SignIn(request) = &mut command
+                    && let Some(Second::SecurityKey { cancel, .. }) = &request.second
+                {
+                    self.key_cancels.insert(client, cancel.clone());
+                }
                 if account.is_empty() {
                     if !self.sign_ins.contains_key(&client) {
                         let worker = self.spawn_worker(None);
@@ -313,6 +496,43 @@ impl Dispatcher {
                 let worker = self.spawn_worker(None);
                 self.sign_ins.insert(client, worker);
             }
+            Request::CancelSecurityKey => {
+                if let Some(cancel) = self.key_cancels.remove(&client) {
+                    cancel.cancel();
+                }
+            }
+            Request::Subscribe => {
+                self.subscribers.insert(client);
+                for index in 0..self.accounts.len() {
+                    self.introduce(client, index);
+                }
+            }
+            Request::List => {
+                let message = if command_line_allowed(&self.store) {
+                    Message::Items { items: self.list() }
+                } else {
+                    Message::Denied {
+                        message: CLI_OFF.into(),
+                    }
+                };
+                self.send(client, message);
+            }
+            Request::Get { account, id } => {
+                let message = if !command_line_allowed(&self.store) {
+                    Message::Denied {
+                        message: CLI_OFF.into(),
+                    }
+                } else {
+                    match self.get(&account, &id) {
+                        Ok(item) => Message::Item {
+                            account,
+                            item: Box::new(item),
+                        },
+                        Err(message) => Message::Denied { message },
+                    }
+                };
+                self.send(client, message);
+            }
             Request::Shutdown => return false,
         }
         true
@@ -329,13 +549,7 @@ impl Dispatcher {
             if let Event::SignedIn { profile, .. } = &event {
                 self.adopt(client, (**profile).clone(), &event);
             }
-            self.send(
-                client,
-                Message::Event {
-                    account: String::new(),
-                    event,
-                },
-            );
+            self.send_event(client, "", event);
             return;
         }
         let Some(index) = self.accounts.iter().position(|a| a.worker_id == worker) else {
@@ -346,36 +560,28 @@ impl Dispatcher {
         if matches!(event, Event::Removed) {
             self.accounts.remove(index);
         }
-        let clients: Vec<ClientId> = self.clients.keys().copied().collect();
-        let to_origin = origin.filter(|c| self.clients.contains_key(c));
-        match (route(&event), to_origin) {
+        let origin = origin.filter(|c| self.clients.contains_key(c));
+        let mut everyone: Vec<ClientId> = self.subscribers.iter().copied().collect();
+        if let Some(origin) = origin
+            && !everyone.contains(&origin)
+        {
+            everyone.push(origin);
+        }
+        match (route(&event), origin) {
             (Route::All, _) | (_, None) => {
-                for client in clients {
-                    self.send(
-                        client,
-                        Message::Event {
-                            account: account.clone(),
-                            event: event.clone(),
-                        },
-                    );
+                for client in everyone {
+                    self.send_event(client, &account, event.clone());
                 }
             }
-            (Route::Origin, Some(origin)) => self.send(origin, Message::Event { account, event }),
+            (Route::Origin, Some(origin)) => self.send_event(origin, &account, event),
             (Route::OriginElseRefresh, Some(origin)) => {
                 if let Some(vault) = vault_of(&event) {
-                    for client in clients.into_iter().filter(|c| *c != origin) {
-                        self.send(
-                            client,
-                            Message::Event {
-                                account: account.clone(),
-                                event: Event::Refreshed {
-                                    vault: vault.clone(),
-                                },
-                            },
-                        );
+                    for client in everyone.into_iter().filter(|c| *c != origin) {
+                        let vault = vault.clone();
+                        self.send_event(client, &account, Event::Refreshed { vault });
                     }
                 }
-                self.send(origin, Message::Event { account, event });
+                self.send_event(origin, &account, event);
             }
         }
     }
@@ -404,7 +610,12 @@ impl Dispatcher {
                 self.accounts.len() - 1
             }
         };
-        let others: Vec<ClientId> = self.clients.keys().copied().filter(|c| *c != client).collect();
+        let others: Vec<ClientId> = self
+            .subscribers
+            .iter()
+            .copied()
+            .filter(|c| *c != client)
+            .collect();
         for other in others {
             self.send(
                 other,
@@ -447,6 +658,7 @@ impl Dispatcher {
 pub struct Daemon {
     input: Sender<Input>,
     next_client: Arc<AtomicU64>,
+    stopped: Arc<Mutex<Option<Receiver<()>>>>,
 }
 
 impl Daemon {
@@ -460,6 +672,8 @@ impl Daemon {
             accounts: Vec::new(),
             clients: HashMap::new(),
             sign_ins: HashMap::new(),
+            subscribers: HashSet::new(),
+            key_cancels: HashMap::new(),
         };
         for profile in store.profiles() {
             let (worker_id, worker) = dispatcher.spawn_worker(Some(profile.clone()));
@@ -470,13 +684,18 @@ impl Daemon {
                 known: Known::default(),
             });
         }
+        let (done, stopped) = channel::<()>();
         std::thread::Builder::new()
             .name("hushjar-daemon".into())
-            .spawn(move || dispatcher.run(inputs))
+            .spawn(move || {
+                dispatcher.run(inputs);
+                drop(done);
+            })
             .expect("start the daemon");
         Daemon {
             input,
             next_client: Arc::new(AtomicU64::new(1)),
+            stopped: Arc::new(Mutex::new(Some(stopped))),
         }
     }
 
@@ -487,23 +706,37 @@ impl Daemon {
         let (outbox, messages) = channel();
         let _ = self.input.send(Input::Connect { client: id, outbox });
         let client = Client {
-            inner: Arc::new(ClientInner {
+            inner: Arc::new(ClientInner::Local {
                 id,
                 input: self.input.clone(),
             }),
         };
         (client, messages)
     }
+
+    /// Waits until a client stops the daemon.
+    pub fn wait(&self) {
+        let stopped = self.stopped.lock().unwrap_or_else(|p| p.into_inner()).take();
+        if let Some(stopped) = stopped {
+            let _ = stopped.recv();
+        }
+    }
 }
 
-struct ClientInner {
-    id: ClientId,
-    input: Sender<Input>,
+type SendFn = dyn Fn(&Request) -> std::io::Result<()> + Send + Sync;
+
+enum ClientInner {
+    /// In the daemon's process.
+    Local { id: ClientId, input: Sender<Input> },
+    /// Over the socket (see [`crate::transport`]).
+    Remote(Box<SendFn>),
 }
 
 impl Drop for ClientInner {
     fn drop(&mut self) {
-        let _ = self.input.send(Input::Disconnect { client: self.id });
+        if let ClientInner::Local { id, input } = self {
+            let _ = input.send(Input::Disconnect { client: *id });
+        }
     }
 }
 
@@ -515,11 +748,27 @@ pub struct Client {
 }
 
 impl Client {
+    /// A client that hands each request to `send`.
+    pub(crate) fn remote(
+        send: impl Fn(&Request) -> std::io::Result<()> + Send + Sync + 'static,
+    ) -> Self {
+        Client {
+            inner: Arc::new(ClientInner::Remote(Box::new(send))),
+        }
+    }
+
     pub fn send(&self, request: Request) {
-        let _ = self.inner.input.send(Input::Request {
-            client: self.inner.id,
-            request,
-        });
+        match &*self.inner {
+            ClientInner::Local { id, input } => {
+                let _ = input.send(Input::Request {
+                    client: *id,
+                    request,
+                });
+            }
+            ClientInner::Remote(send) => {
+                let _ = send(&request);
+            }
+        }
     }
 
     /// Sends a command to an account's worker (the empty account is this

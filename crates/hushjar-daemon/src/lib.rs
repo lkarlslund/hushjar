@@ -7,4 +7,5 @@
 pub mod daemon;
 pub mod exchange;
 pub mod pacing;
+pub mod transport;
 pub mod worker;

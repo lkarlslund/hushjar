@@ -23,7 +23,7 @@ use crate::prefs::{LockAction, Prefs};
 use crate::sshagent::{AskMode, Bridge, Prompt};
 use crate::tree::{self, GroupBy, Row};
 use crate::worker::{Command, Event, Worker};
-use hushjar_daemon::daemon::{Client, Message};
+use hushjar_daemon::daemon::{Client, Message, Request};
 use std::sync::mpsc::Receiver;
 mod dragdrop;
 mod edit;
@@ -421,10 +421,12 @@ impl App {
     ) -> Result<Self, Box<dyn std::error::Error>> {
         let window = AppWindow::new()?;
         let store = Arc::new(store);
-        let profiles = match messages.recv() {
-            Ok(Message::Welcome { accounts }) => accounts,
+        let profiles: Vec<Profile> = match messages.recv() {
+            Ok(Message::Welcome { accounts }) => accounts.into_iter().map(|a| a.profile).collect(),
             _ => return Err("the Hushjar daemon did not answer".into()),
         };
+        // The accounts' state follows as events.
+        client.send(Request::Subscribe);
         let mut accounts: Vec<AccountState> = profiles
             .into_iter()
             .map(|profile| new_account(&client, profile))
@@ -729,7 +731,10 @@ fn add_blank_website(item: &mut Item) {
 
 fn handle_message(win: &AppWindow, st: &Shared, message: Message) {
     match message {
-        Message::Welcome { .. } => {}
+        Message::Welcome { .. }
+        | Message::Items { .. }
+        | Message::Item { .. }
+        | Message::Denied { .. } => {}
         Message::Event { account, event } => handle_event(win, st, &account, event),
         Message::AccountAdded { profile } => {
             {
