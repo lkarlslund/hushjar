@@ -21,7 +21,7 @@ name=hushjar-$version-linux-$arch
 stage=dist/$name
 rm -rf "$stage"
 install -Dm0755 target/release/hushjar "$stage/bin/hushjar"
-install -Dm0755 target/release/hj "$stage/bin/hj"
+install -Dm0755 target/release/huja "$stage/bin/huja"
 install -Dm0644 "packaging/linux/$id.desktop" "$stage/share/applications/$id.desktop"
 install -Dm0644 "packaging/linux/$id.svg" "$stage/share/icons/hicolor/scalable/apps/$id.svg"
 install -Dm0644 README.md "$stage/share/doc/hushjar/README.md"

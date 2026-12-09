@@ -111,6 +111,18 @@ pub struct PeerInfo {
     pub ancestors: Vec<ProcessInfo>,
 }
 
+/// What the system shows about process `pid` and the programs that started
+/// it, for approval prompts of other local servers (the Hushjar daemon).
+pub fn describe_process(pid: u32) -> PeerInfo {
+    let mut peer = PeerInfo {
+        pid: Some(pid),
+        ..PeerInfo::default()
+    };
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+    process::fill(&mut peer, pid);
+    peer
+}
+
 /// A program that started the connecting one.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ProcessInfo {

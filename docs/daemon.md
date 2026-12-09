@@ -1,24 +1,47 @@
 # The daemon
 
 The accounts live in a daemon: it holds the sessions, one worker thread per
-account, and serves clients. The desktop app and the `hj` command are both
-clients, so `hj` works with or without the app, also on machines without a
+account, and serves clients. The desktop app and the `huja` command are both
+clients, so `huja` works with or without the app, also on machines without a
 desktop.
 
 ## Who runs it
 
 - **The app** connects to the daemon for its data folder when one is
   running. Otherwise it runs the daemon in its own process and serves it on
-  the socket, so `hj` reaches the same unlocked accounts.
-- **`hj`** connects the same way. When nothing answers it starts
-  `hj daemon`, a daemon without a window, in the background.
+  the socket, so `huja` reaches the same unlocked accounts.
+- **`huja`** connects the same way. When nothing answers it starts
+  `huja daemon`, a daemon without a window, in the background.
 - **A second launch of the app** finds an app already connected (the
   welcome says so), asks it to show its window and ends.
 - **Quitting the app** stops the daemon wherever it runs, locking every
-  account, as quitting did before there was a daemon. `hj stop-agent` does
+  account, as quitting did before there was a daemon. `huja stop-agent` does
   the same from the command line.
 - **Android and snapshot runs** keep the daemon to themselves, without a
   socket.
+
+## Upgrades
+
+The daemon, the app and `huja` must be the same version: their messages
+change between versions without notice. Every connection therefore starts
+with a handshake whose three frames never change:
+
+1. The daemon: `{"hushjar": "<version>"}`.
+2. The client: `{"hushjar": "<version>", "replace": "never" | "headless" | "always"}`.
+3. The daemon: `{"same": true | false, "stopping": true | false}`.
+
+Only when the versions match does the welcome follow. Otherwise the daemon
+stops if the client asked it to (`stopping`), and the client starts a
+daemon of its own version once the old one's socket is gone:
+
+- **A newly started app** asks `always`: after an upgrade, launching the
+  app replaces the old app or background daemon, whose accounts lock.
+- **`huja`** asks `headless`: it replaces an old background daemon, but
+  leaves an old app running and says to quit and start it again.
+  `huja stop-agent` stops a daemon of any version.
+
+Versions are the release number (`HUSHJAR_VERSION`, such as `r0088`);
+builds without one are `dev` and all match each other.
 
 ## The socket
 
@@ -51,9 +74,34 @@ Requests (`hushjar_daemon::daemon::Request`):
 | `Get { account, id }` | `Item`: one item with its secrets |
 | `Shutdown` | `Closing` to every client; the daemon stops |
 
-`List` and `Get` answer `Denied` when command-line access is off
-(Settings › Desktop › Command-line access, the `cli_access` preference; on
-by default).
+| `ReloadSettings` | the SSH agent reads its settings again |
+| `ForgetSshApprovals` | every "first time" SSH key asks again |
+| `Answer { id, allow }` | the user's answer to an `Ask` |
+
+Besides the answers, the daemon sends subscribers `SshStatus` when the SSH
+agent changes, `Ask` when a question waits for the user and `AskDone`
+when it no longer does; a command-line client whose request waits for the
+user's answer gets `Asking`.
+
+## Command-line access
+
+Clients that did not subscribe are the command line. With command-line
+access off (Settings › Desktop, the `cli_access` preference; on by
+default), `List`, `Get` and item changes (save, trash, restore, delete,
+new folder) are turned down.
+
+With it on, "Ask before huja uses an item" (`cli_ask`: `always` = never
+ask, the default; `first`; `every`) decides whether `Get` and item changes
+wait for the user's OK in the app. The question names the item, the
+account and the program that asked, with what started it. "First time"
+remembers each item until its account locks. Without an app, a request
+that needs asking is turned down.
+
+Typing the master password into `huja` vouches for the account: once
+`huja` has unlocked it, or checked the password of an account the app had
+unlocked (`huja unlock` does this when the account asks), the command line
+uses it without asking until it locks. So `huja` works entirely over SSH,
+without the app. `List` never asks: it has no secrets.
 
 ## Who hears what
 
@@ -67,10 +115,10 @@ daemon then sends:
   subscriber when nobody asked (a background sync).
 - **Vault changes a client made** (saved, changed, imported, Send saved,
   item actions) to that client as they are; the other subscribers get
-  `Refreshed` with the new vault, so the app does not mistake `hj`'s save
+  `Refreshed` with the new vault, so the app does not mistake `huja`'s save
   for the end of its own edit.
 
-Clients that did not subscribe (`hj`) get events with the vault left out:
+Clients that did not subscribe (`huja`) get events with the vault left out:
 they ask for what they need with `List` and `Get`.
 
 When a client's sign-in worker signs in, it becomes the account's worker
@@ -86,9 +134,16 @@ locks every account once no client has asked for anything for the
 Hushjar quits" never locks). Organisation vault-timeout policies are only
 applied by the app.
 
+## SSH agent
+
+The SSH agent runs in the daemon and offers the keys of the unlocked
+accounts, with or without the app. Each key, or the default, has one of
+three modes: never ask, ask the first time (until the account locks), or
+ask every time. The daemon puts questions to the app (`Ask`); without an
+app, or when nobody answers within a minute, the request is refused. A
+daemon without the app therefore only signs with "never ask" keys.
+
 ## Not yet
 
-- The SSH agent runs in the app, from the vaults it receives; a daemon
-  without the app serves no SSH keys.
 - Signing in to a new account needs the app.
 - Locking on screen lock and sleep is done by the app.

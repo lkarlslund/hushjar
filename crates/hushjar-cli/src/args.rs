@@ -3,7 +3,7 @@
 
 use crate::Error;
 
-/// A column of `hj list` and `hj search`.
+/// A column of `huja list` and `huja search`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Field {
     Name,
@@ -106,7 +106,7 @@ pub struct Args {
 }
 
 pub const USAGE: &str = "\
-Usage: hj <command> [options]
+Usage: huja <command> [options]
 
 Commands:
   status                      list the accounts and whether they are unlocked
@@ -301,12 +301,12 @@ fn parse_options(
     let (least, most) = spec.args;
     if parsed.args.len() < least {
         return Err(Error::msg(format!(
-            "{command} needs more arguments; see hj help"
+            "{command} needs more arguments; see huja help"
         )));
     }
     if parsed.args.len() > most {
         return Err(Error::msg(format!(
-            "too many arguments for {command}; see hj help"
+            "too many arguments for {command}; see huja help"
         )));
     }
     Ok(parsed)
@@ -342,7 +342,7 @@ pub fn parse(tokens: &[String]) -> Result<Args, Error> {
                 rest = tail;
             }
             s if s.starts_with('-') => {
-                return Err(Error::msg(format!("unknown option '{s}'; see hj help")));
+                return Err(Error::msg(format!("unknown option '{s}'; see huja help")));
             }
             s => {
                 rest = tail;
@@ -359,7 +359,7 @@ pub fn parse(tokens: &[String]) -> Result<Args, Error> {
     let command = canonical(&command).to_string();
     let Some(spec) = spec(&command) else {
         return Err(Error::msg(format!(
-            "unknown command '{command}'; see hj help"
+            "unknown command '{command}'; see huja help"
         )));
     };
     if command == "help" || rest.iter().any(|t| t == "--help" || t == "-h") {

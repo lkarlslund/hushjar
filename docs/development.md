@@ -10,7 +10,7 @@ releases are made, and how to test against a Vaultwarden server.
 - `crates/hushjar-daemon`: the daemon that owns the accounts (one worker
   thread each), its socket and the system keyring; see
   [daemon.md](daemon.md).
-- `crates/hushjar-cli`: the `hj` command, a client of the daemon.
+- `crates/hushjar-cli`: the `huja` command, a client of the daemon.
 - `crates/hushjar`: the Slint desktop app, also a client of the daemon (or
   its host). UI files live in `crates/hushjar/ui`.
 
@@ -106,7 +106,7 @@ stop the "OpenSSH Authentication Agent" service first, or set
 
 ## Daemon socket
 
-The app and `hj` share a daemon per data folder; see [daemon.md](daemon.md).
+The app and `huja` share a daemon per data folder; see [daemon.md](daemon.md).
 A development build run with `HUSHJAR_DATA_DIR` gets a daemon and socket of
 its own, so it never touches the installed app's accounts. Running
 `cargo run -p hushjar-cli -- status` with the same `HUSHJAR_DATA_DIR`

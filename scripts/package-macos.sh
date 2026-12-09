@@ -23,7 +23,7 @@ app=dist/Hushjar.app
 rm -rf "$app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 install -m 0755 target/release/hushjar "$app/Contents/MacOS/hushjar"
-install -m 0755 target/release/hj "$app/Contents/MacOS/hj"
+install -m 0755 target/release/huja "$app/Contents/MacOS/huja"
 install -m 0644 packaging/macos/Hushjar.icns "$app/Contents/Resources/Hushjar.icns"
 sed "s/@VERSION@/${number:-0}/g" packaging/macos/Info.plist > "$app/Contents/Info.plist"
 codesign --force --sign - "$app"

@@ -19,7 +19,6 @@ mod platform;
 mod prefs;
 #[cfg(feature = "snapshot")]
 mod snapshot;
-mod sshagent;
 mod tree;
 mod worker;
 
@@ -33,10 +32,11 @@ pub const APP_ID: &str = hushjar_daemon::APP_ID;
 /// loop until the app quits. The Slint backend must already be selected.
 ///
 /// The accounts live in the daemon. When one is already running for this
-/// data folder (started by `hj`, or by another launch of the app), the app
+/// data folder (started by `huja`, or by another launch of the app), the app
 /// connects to it; otherwise it hosts the daemon itself and serves it on
-/// the socket for `hj`. A second launch of the app brings up the first
-/// one's window and ends.
+/// the socket for `huja`. A second launch of the app brings up the first
+/// one's window and ends, unless the first is another version (see
+/// `hushjar_daemon::transport`).
 pub fn run(root: std::path::PathBuf) -> Result<(), Box<dyn std::error::Error>> {
     use hushjar_daemon::daemon::{Daemon, Message, Request};
     use hushjar_daemon::transport;
@@ -55,13 +55,26 @@ pub fn run(root: std::path::PathBuf) -> Result<(), Box<dyn std::error::Error>> {
         })
         .flatten();
     let mut _hosted = None;
-    let (client, messages) = match socket.as_deref().map(transport::connect) {
+    // An app of this version takes over from any other version: after an
+    // upgrade, the old app (or background daemon) stops, locking its
+    // accounts, and this one starts the daemon afresh.
+    let connected = socket
+        .as_deref()
+        .map(|path| transport::connect(path, transport::Replace::Always));
+    if let (Some(Err(transport::ConnectError::OtherVersion { .. })), Some(path)) =
+        (&connected, socket.as_deref())
+    {
+        transport::wait_gone(path);
+    }
+    let (client, messages) = match connected {
         Some(Ok(connection)) => connection,
         _ => {
-            let daemon = Daemon::start(std::sync::Arc::new(store.clone()));
+            // Snapshot runs leave the SSH agent alone.
+            let ssh_agent = std::env::var_os("HUSHJAR_SNAPSHOT_DIR").is_none();
+            let daemon = Daemon::start_with(std::sync::Arc::new(store.clone()), ssh_agent);
             let listener = socket.as_deref().and_then(|path| {
                 transport::listen(&daemon, path)
-                    .map_err(|e| eprintln!("hushjar: no socket for hj: {e}"))
+                    .map_err(|e| eprintln!("hushjar: no socket for huja: {e}"))
                     .ok()
             });
             let connection = daemon.connect();
@@ -111,7 +124,7 @@ pub fn run(root: std::path::PathBuf) -> Result<(), Box<dyn std::error::Error>> {
     slint::run_event_loop_until_quit()?;
     app.forget_opened_files();
     // Quitting the app locks everything and stops the daemon, wherever it
-    // runs; `hj` starts a fresh one when it needs it.
+    // runs; `huja` starts a fresh one when it needs it.
     client.send(Request::Shutdown);
     Ok(())
 }

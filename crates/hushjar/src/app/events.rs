@@ -143,7 +143,7 @@ pub(super) fn handle_account_event(win: &AppWindow, st: &Shared, id: &str, event
             toast(win, st, &message);
         }
         Event::Refreshed { vault } => {
-            // Changed through another client (the hj command).
+            // Changed through another client (the huja command).
             {
                 let mut state = st.borrow_mut();
                 let a = &mut state.accounts[index];

@@ -1,5 +1,5 @@
-//! `hj`: Hushjar on the command line, in the style of rbw. It talks to the
-//! Hushjar daemon, starting it when needed; `hj daemon` runs the daemon
+//! `huja`: Hushjar on the command line, in the style of rbw. It talks to the
+//! Hushjar daemon, starting it when needed; `huja daemon` runs the daemon
 //! itself, so it works with and without the desktop app.
 
 mod args;
@@ -15,9 +15,9 @@ use std::process::ExitCode;
 /// Why a command failed.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Error {
-    /// Printed as `hj: <message>`.
+    /// Printed as `huja: <message>`.
     Msg(String),
-    /// Exit 1 without a word (`hj unlocked`, a closed pipe, or a failure
+    /// Exit 1 without a word (`huja unlocked`, a closed pipe, or a failure
     /// already reported).
     Quiet,
 }
@@ -25,6 +25,11 @@ pub enum Error {
 impl Error {
     pub fn msg(message: impl Into<String>) -> Error {
         Error::Msg(message.into())
+    }
+
+    /// Whether an app of another version holds the daemon.
+    pub fn is_other_version(&self) -> bool {
+        matches!(self, Error::Msg(m) if m.ends_with(conn::RESTART_APP))
     }
 }
 
@@ -68,7 +73,7 @@ fn main() -> ExitCode {
         Ok(()) => ExitCode::SUCCESS,
         Err(Error::Quiet) => ExitCode::FAILURE,
         Err(Error::Msg(message)) => {
-            eprintln!("hj: {message}");
+            eprintln!("huja: {message}");
             ExitCode::FAILURE
         }
     }

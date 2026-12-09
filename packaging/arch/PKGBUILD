@@ -38,7 +38,7 @@ package() {
     cd "$pkgname-$pkgver"
     local id=io.github.lkarlslund.Hushjar
     install -Dm0755 target/release/hushjar "$pkgdir/usr/bin/hushjar"
-    install -Dm0755 target/release/hj "$pkgdir/usr/bin/hj"
+    install -Dm0755 target/release/huja "$pkgdir/usr/bin/huja"
     install -Dm0644 "packaging/linux/$id.desktop" "$pkgdir/usr/share/applications/$id.desktop"
     install -Dm0644 "packaging/linux/$id.svg" "$pkgdir/usr/share/icons/hicolor/scalable/apps/$id.svg"
     install -Dm0644 "packaging/linux/$id.policy" "$pkgdir/usr/share/polkit-1/actions/$id.policy"

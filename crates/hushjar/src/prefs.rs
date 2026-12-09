@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 
-use crate::sshagent::AskMode;
+use hushjar_daemon::ssh::AskMode;
 
 /// "Lock after" choices, in the order the settings pane lists them.
 pub const LOCK_AFTER: [(&str, Option<u64>); 7] = [
@@ -62,8 +62,10 @@ pub struct Prefs {
     pub start_in_tray: bool,
     /// Show website icons for logins, fetched from the account's server.
     pub website_icons: bool,
-    /// Let `hj` read unlocked vaults. The daemon reads this key itself.
+    /// Let `huja` read unlocked vaults. The daemon reads this key itself.
     pub cli_access: bool,
+    /// When the command line asks before it reads or changes an item.
+    pub cli_ask: AskMode,
 }
 
 impl Default for Prefs {
@@ -82,6 +84,7 @@ impl Default for Prefs {
             start_in_tray: false,
             website_icons: true,
             cli_access: true,
+            cli_ask: AskMode::Always,
         }
     }
 }
@@ -126,6 +129,7 @@ impl Prefs {
             start_in_tray: flag("start_in_tray", d.start_in_tray),
             website_icons: flag("website_icons", d.website_icons),
             cli_access: flag("cli_access", d.cli_access),
+            cli_ask: AskMode::parse_or(text("cli_ask"), d.cli_ask),
         }
     }
 
@@ -155,6 +159,7 @@ impl Prefs {
             "start_in_tray": self.start_in_tray,
             "website_icons": self.website_icons,
             "cli_access": self.cli_access,
+            "cli_ask": self.cli_ask.as_str(),
         });
     }
 

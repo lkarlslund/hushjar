@@ -20,8 +20,9 @@ For Linux, Windows and macOS.
 - **All your accounts in one window.** bitwarden.com, bitwarden.eu and
   self-hosted Vaultwarden, side by side.
 - **A built-in SSH agent.** Use the SSH keys in your vault for `ssh` and `git`.
-  Hushjar asks before a key is used and shows which program is asking.
-- **On the command line too.** The `hj` command reads, adds and edits items
+  Per key: always allow, ask the first time, or ask every time, showing which
+  program is asking.
+- **On the command line too.** The `huja` command reads, adds and edits items
   from a terminal or a script, in the style of `rbw`, with or without the app
   running.
 - **A PIN that is hard to guess offline.** The PIN is tied to your system
@@ -51,21 +52,24 @@ For Linux, Windows and macOS.
 
 ## Command line
 
-`hj` comes with Hushjar and shares its unlocked accounts:
+`huja` comes with Hushjar and shares its unlocked accounts:
 
 ```sh
-hj unlock                      # asks for the master password
-hj get github.com              # the password of the login for github.com
-hj get GitHub --field username
-hj code GitHub                 # the current verification code
-hj list --fields name,user,folder
-hj add "Router" admin --uri http://192.168.1.1   # opens your editor
-hj lock
+huja unlock                    # asks for the master password
+huja get github.com            # the password of the login for github.com
+huja get GitHub --field username
+huja code GitHub               # the current verification code
+huja list --fields name,user,folder
+huja add "Router" admin --uri http://192.168.1.1   # opens your editor
+huja lock
 ```
 
-When the app isn't running, `hj` starts a background service that keeps the
+When the app isn't running, `huja` starts a background service that keeps the
 accounts unlocked until they lock after your "Lock after" time, or until
-`hj lock`. You can turn command-line access off in Settings. `hj help` lists
+`huja lock`. You can turn command-line access off in Settings, or have
+Hushjar ask in its window before `huja` reads or changes an item; a master
+password typed into `huja unlock` skips the asking, so it also works over
+SSH. `huja help` lists
 every command.
 
 ## Install

@@ -15,7 +15,7 @@ use crate::args::{Cmd, Needle, USAGE};
 use crate::conn::{self, Conn, SLOW};
 use crate::{editor, matching, output};
 
-pub const LOCKED: &str = "Hushjar is locked; run hj unlock";
+pub const LOCKED: &str = "Hushjar is locked; run huja unlock";
 const SIGN_IN_AGAIN: &str = "sign in again in the Hushjar app";
 
 /// Asks for a password without echo; the text is the prompt.
@@ -60,7 +60,7 @@ pub fn ask_password(prompt: &str) -> std::io::Result<Zeroizing<String>> {
 pub fn run(ctx: &Ctx, cmd: &Cmd, out: &mut impl Write) -> Result<(), Error> {
     match cmd {
         Cmd::Help => out.write_all(USAGE.as_bytes()).map_err(Error::from),
-        Cmd::Version => writeln!(out, "hj {}", env!("CARGO_PKG_VERSION")).map_err(Error::from),
+        Cmd::Version => writeln!(out, "huja {}", hushjar_core::VERSION).map_err(Error::from),
         Cmd::Daemon => conn::run_daemon(),
         Cmd::Status => status(ctx, out),
         Cmd::Unlocked => unlocked(ctx),
@@ -197,6 +197,7 @@ fn status(ctx: &Ctx, out: &mut impl Write) -> Result<(), Error> {
                 .map(|profile| AccountInfo {
                     profile,
                     unlocked: false,
+                    asks: false,
                 })
                 .collect()
         }
@@ -228,11 +229,21 @@ fn unlocked(ctx: &Ctx) -> Result<(), Error> {
 }
 
 /// Asks for each account's master password and unlocks it, three tries
-/// each.
+/// each. An account the app has unlocked, and asks about, is vouched for
+/// instead: once its password is typed here, huja may use it without
+/// asking.
 fn unlock_accounts(ctx: &Ctx, conn: &Conn, accounts: &[AccountInfo]) -> Result<(), Error> {
-    for account in accounts.iter().filter(|a| !a.unlocked) {
+    for account in accounts.iter().filter(|a| !a.unlocked || a.asks) {
         let id = &account.profile.id;
-        let prompt = format!("Master password for {}: ", describe(account));
+        let vouch = account.unlocked;
+        let prompt = if vouch {
+            format!(
+                "Master password for {} (so huja needn't ask Hushjar's window): ",
+                describe(account)
+            )
+        } else {
+            format!("Master password for {}: ", describe(account))
+        };
         let mut last = String::new();
         let mut done = false;
         for _ in 0..3 {
@@ -244,9 +255,20 @@ fn unlock_accounts(ctx: &Ctx, conn: &Conn, accounts: &[AccountInfo]) -> Result<(
             if password.is_empty() {
                 return Err(Error::msg("no password given"));
             }
-            conn.command(id, Command::Unlock { password });
+            conn.command(
+                id,
+                if vouch {
+                    Command::VerifyPassword { password }
+                } else {
+                    Command::Unlock { password }
+                },
+            );
             let unlocked = conn.wait(id, SLOW, "unlock", |event| match event {
-                Event::Unlocked { .. } => Some(Ok(true)),
+                Event::Unlocked { .. } | Event::PasswordVerified => Some(Ok(true)),
+                Event::PasswordRejected => {
+                    last = "wrong master password".into();
+                    Some(Ok(false))
+                }
                 Event::Failed { message } => {
                     last = message;
                     Some(Ok(false))
@@ -261,7 +283,7 @@ fn unlock_accounts(ctx: &Ctx, conn: &Conn, accounts: &[AccountInfo]) -> Result<(
                 done = true;
                 break;
             }
-            eprintln!("hj: {last}");
+            eprintln!("huja: {last}");
         }
         if !done {
             return Err(Error::msg(format!(
@@ -513,7 +535,7 @@ fn sync(ctx: &Ctx) -> Result<(), Error> {
         if !account.unlocked {
             // Named on purpose: say so. Otherwise locked accounts wait.
             if ctx.account.is_some() {
-                eprintln!("hj: {email} is locked; run hj unlock");
+                eprintln!("huja: {email} is locked; run huja unlock");
                 failed = true;
             }
             continue;
@@ -527,7 +549,7 @@ fn sync(ctx: &Ctx) -> Result<(), Error> {
             _ => None,
         });
         if let Err(Error::Msg(message)) = result {
-            eprintln!("hj: {email}: {message}");
+            eprintln!("huja: {email}: {message}");
             failed = true;
         }
     }
@@ -535,9 +557,7 @@ fn sync(ctx: &Ctx) -> Result<(), Error> {
 }
 
 fn stop(ctx: &Ctx) -> Result<(), Error> {
-    if let Ok(conn) = Conn::open(ctx.socket()?) {
-        conn.shutdown();
-    }
+    crate::conn::stop_any(ctx.socket()?);
     Ok(())
 }
 
@@ -557,7 +577,7 @@ mod tests {
 
     #[test]
     fn status_and_list_against_a_daemon_with_no_accounts() {
-        let dir = std::env::temp_dir().join(format!("hj-e2e-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("huja-e2e-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let root = dir.join("data");
         let socket = dir.join("run").join("daemon.sock");

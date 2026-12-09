@@ -1,6 +1,6 @@
 //! The connection to the daemon, starting it when needed, and running it.
 //!
-//! `hj` never subscribes: the daemon then sends it only the answers to its
+//! `huja` never subscribes: the daemon then sends it only the answers to its
 //! own requests, without vaults.
 
 use std::path::{Path, PathBuf};
@@ -13,7 +13,8 @@ use hushjar_core::vault::Item;
 use hushjar_daemon::daemon::{
     AccountInfo, Client, Daemon, FolderSummary, ItemSummary, Message, Request,
 };
-use hushjar_daemon::transport;
+use hushjar_daemon::ssh;
+use hushjar_daemon::transport::{self, ConnectError, Replace};
 use hushjar_daemon::worker::{Command, Event};
 
 use crate::Error;
@@ -24,6 +25,23 @@ pub const SLOW: Duration = Duration::from_secs(60);
 const QUICK: Duration = Duration::from_secs(15);
 /// How long a new daemon has to start listening.
 const STARTUP: Duration = Duration::from_secs(5);
+
+/// Ends the error when an app of another version runs.
+pub const RESTART_APP: &str = "quit the Hushjar app and start it again to use this huja";
+
+/// Says that a daemon of another version stopped to make way.
+const GONE: &str = "the Hushjar daemon of another version stopped";
+
+/// Stops whatever daemon runs, of any version. False when none did.
+pub fn stop_any(socket: &Path) -> bool {
+    match Conn::open_replacing(socket, Replace::Always) {
+        Ok(conn) => {
+            conn.shutdown();
+            true
+        }
+        Err(e) => matches!(e, Error::Msg(m) if m == GONE),
+    }
+}
 
 /// The data folder and the daemon's socket for it.
 pub fn locate() -> Result<(PathBuf, PathBuf), Error> {
@@ -44,11 +62,13 @@ pub fn open_store(root: PathBuf) -> std::io::Result<Arc<Store>> {
     Ok(Arc::new(store))
 }
 
-/// `hj daemon`: serves the data folder until a client stops it.
+/// `huja daemon`: serves the data folder until a client stops it.
 pub fn run_daemon() -> Result<(), Error> {
     let (root, socket) = locate()?;
-    if Conn::open(&socket).is_ok() {
-        return Err(Error::msg("a Hushjar daemon is already running"));
+    match Conn::open_replacing(&socket, Replace::Headless) {
+        Ok(_) => return Err(Error::msg("a Hushjar daemon is already running")),
+        Err(e) if e.is_other_version() => return Err(e),
+        Err(_) => {}
     }
     let store =
         open_store(root).map_err(|e| Error::msg(format!("cannot open the data folder: {e}")))?;
@@ -60,10 +80,10 @@ pub fn run_daemon() -> Result<(), Error> {
     Ok(())
 }
 
-/// Starts `hj daemon` in the background, detached from this terminal.
+/// Starts `huja daemon` in the background, detached from this terminal.
 fn spawn_daemon() -> Result<(), Error> {
     let exe = std::env::current_exe()
-        .map_err(|e| Error::msg(format!("cannot find the hj program: {e}")))?;
+        .map_err(|e| Error::msg(format!("cannot find the huja program: {e}")))?;
     let mut command = std::process::Command::new(exe);
     command
         .arg("daemon")
@@ -98,8 +118,24 @@ pub struct Conn {
 impl Conn {
     /// Connects to a running daemon.
     pub fn open(socket: &Path) -> Result<Conn, Error> {
-        let (client, messages) = transport::connect(socket)
-            .map_err(|e| Error::msg(format!("no Hushjar daemon is running: {e}")))?;
+        Self::open_replacing(socket, Replace::Never)
+    }
+
+    /// Connects; a daemon of another version does what `replace` says.
+    /// When it stops to make way, this waits until it is gone and reports
+    /// [`Gone`] so the caller can start the new one.
+    fn open_replacing(socket: &Path, replace: Replace) -> Result<Conn, Error> {
+        let (client, messages) = match transport::connect(socket, replace) {
+            Ok(connection) => connection,
+            Err(ConnectError::OtherVersion { stopping: true, .. }) => {
+                transport::wait_gone(socket);
+                return Err(Error::msg(GONE));
+            }
+            Err(e @ ConnectError::OtherVersion { .. }) => {
+                return Err(Error::msg(format!("{e}; {RESTART_APP}")));
+            }
+            Err(e) => return Err(Error::msg(format!("no Hushjar daemon is running: {e}"))),
+        };
         let deadline = Instant::now() + QUICK;
         loop {
             let left = deadline.saturating_duration_since(Instant::now());
@@ -117,10 +153,13 @@ impl Conn {
         }
     }
 
-    /// Connects, starting the daemon first when none answers.
+    /// Connects, starting the daemon first when none answers. A daemon of
+    /// another version without an app (an upgrade happened) is replaced.
     pub fn open_or_start(socket: &Path) -> Result<Conn, Error> {
-        if let Ok(conn) = Conn::open(socket) {
-            return Ok(conn);
+        match Conn::open_replacing(socket, Replace::Headless) {
+            Ok(conn) => return Ok(conn),
+            Err(e) if e.is_other_version() => return Err(e),
+            Err(_) => {}
         }
         spawn_daemon()?;
         let deadline = Instant::now() + STARTUP;
@@ -143,9 +182,16 @@ impl Conn {
     }
 
     /// The next message, within `deadline`. Ending messages become errors.
-    fn next(&self, deadline: Instant, what: &str) -> Result<Message, Error> {
+    /// The next message before `deadline`. While the app asks the user
+    /// about this client's request, the deadline waits for the answer.
+    fn next(&self, deadline: &mut Instant, what: &str) -> Result<Message, Error> {
         let left = deadline.saturating_duration_since(Instant::now());
         match self.messages.recv_timeout(left) {
+            Ok(Message::Asking) => {
+                eprintln!("huja: waiting for your OK in Hushjar's window");
+                *deadline = (*deadline).max(Instant::now() + ssh::PROMPT_TIMEOUT + QUICK);
+                self.next(deadline, what)
+            }
             Ok(Message::Closing) => Err(Error::msg("the Hushjar daemon stopped")),
             Ok(Message::Denied { message }) => Err(Error::msg(message)),
             Ok(message) => Ok(message),
@@ -161,9 +207,9 @@ impl Conn {
     /// The items and folders of the unlocked accounts.
     pub fn list(&self) -> Result<(Vec<ItemSummary>, Vec<FolderSummary>), Error> {
         self.send(Request::List);
-        let deadline = Instant::now() + QUICK;
+        let mut deadline = Instant::now() + QUICK;
         loop {
-            if let Message::Items { items, folders } = self.next(deadline, "list the items")? {
+            if let Message::Items { items, folders } = self.next(&mut deadline, "list the items")? {
                 return Ok((items, folders));
             }
         }
@@ -175,9 +221,9 @@ impl Conn {
             account: account.to_string(),
             id: id.to_string(),
         });
-        let deadline = Instant::now() + QUICK;
+        let mut deadline = Instant::now() + QUICK;
         loop {
-            if let Message::Item { item, .. } = self.next(deadline, "fetch the item")? {
+            if let Message::Item { item, .. } = self.next(&mut deadline, "fetch the item")? {
                 return Ok(item);
             }
         }
@@ -192,9 +238,9 @@ impl Conn {
         what: &str,
         mut decide: impl FnMut(Event) -> Option<Result<T, Error>>,
     ) -> Result<T, Error> {
-        let deadline = Instant::now() + timeout;
+        let mut deadline = Instant::now() + timeout;
         loop {
-            if let Message::Event { account: a, event } = self.next(deadline, what)?
+            if let Message::Event { account: a, event } = self.next(&mut deadline, what)?
                 && a == account
                 && let Some(answer) = decide(event)
             {
@@ -206,9 +252,9 @@ impl Conn {
     /// Stops the daemon and waits until it says so.
     pub fn shutdown(self) {
         self.send(Request::Shutdown);
-        let deadline = Instant::now() + STARTUP;
+        let mut deadline = Instant::now() + STARTUP;
         while Instant::now() < deadline {
-            match self.next(deadline, "stop") {
+            match self.next(&mut deadline, "stop") {
                 Ok(_) => {}
                 Err(_) => break,
             }
