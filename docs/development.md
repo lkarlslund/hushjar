@@ -7,7 +7,12 @@ releases are made, and how to test against a Vaultwarden server.
 
 - `crates/hushjar-core`: crypto, API client, vault model, offline storage.
 - `crates/hushjar-agent`: the OpenSSH agent.
-- `crates/hushjar`: the Slint desktop app. UI files live in `crates/hushjar/ui`.
+- `crates/hushjar-daemon`: the daemon that owns the accounts (one worker
+  thread each), its socket and the system keyring; see
+  [daemon.md](daemon.md).
+- `crates/hushjar-cli`: the `hj` command, a client of the daemon.
+- `crates/hushjar`: the Slint desktop app, also a client of the daemon (or
+  its host). UI files live in `crates/hushjar/ui`.
 
 ## Building and running
 
@@ -98,6 +103,14 @@ under `$TMPDIR`). Click the terminal icon in the top bar to copy the
 `\\.\pipe\openssh-ssh-agent`, which Windows OpenSSH uses without any setting;
 stop the "OpenSSH Authentication Agent" service first, or set
 `HUSHJAR_SSH_AGENT_PIPE` to another pipe name.
+
+## Daemon socket
+
+The app and `hj` share a daemon per data folder; see [daemon.md](daemon.md).
+A development build run with `HUSHJAR_DATA_DIR` gets a daemon and socket of
+its own, so it never touches the installed app's accounts. Running
+`cargo run -p hushjar-cli -- status` with the same `HUSHJAR_DATA_DIR`
+reaches it.
 
 ## Testing against Vaultwarden
 

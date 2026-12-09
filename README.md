@@ -21,6 +21,9 @@ For Linux, Windows and macOS.
   self-hosted Vaultwarden, side by side.
 - **A built-in SSH agent.** Use the SSH keys in your vault for `ssh` and `git`.
   Hushjar asks before a key is used and shows which program is asking.
+- **On the command line too.** The `hj` command reads, adds and edits items
+  from a terminal or a script, in the style of `rbw`, with or without the app
+  running.
 - **A PIN that is hard to guess offline.** The PIN is tied to your system
   keyring, so a copy of your data folder alone can't be used to guess it.
 - **Stays out of your way.** It can live in the tray, locks when the screen locks
@@ -45,6 +48,25 @@ For Linux, Windows and macOS.
   Bitwarden and common browsers and password managers.
 - **Always current:** live updates from the server, and your organisation's
   policies applied.
+
+## Command line
+
+`hj` comes with Hushjar and shares its unlocked accounts:
+
+```sh
+hj unlock                      # asks for the master password
+hj get github.com              # the password of the login for github.com
+hj get GitHub --field username
+hj code GitHub                 # the current verification code
+hj list --fields name,user,folder
+hj add "Router" admin --uri http://192.168.1.1   # opens your editor
+hj lock
+```
+
+When the app isn't running, `hj` starts a background service that keeps the
+accounts unlocked until they lock after your "Lock after" time, or until
+`hj lock`. You can turn command-line access off in Settings. `hj help` lists
+every command.
 
 ## Install
 
