@@ -7,7 +7,7 @@
 //! them into frames.
 
 use std::collections::{HashMap, HashSet};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -436,6 +436,8 @@ struct Dispatcher {
     /// SSH approvals waiting for the app's answer.
     prompts: HashMap<u64, Prompt>,
     next_prompt: u64,
+    /// How many apps are subscribed, for [`Daemon::app_running`].
+    apps: Arc<AtomicUsize>,
 }
 
 impl Dispatcher {
@@ -481,6 +483,7 @@ impl Dispatcher {
         self.clients.remove(&client);
         self.sign_ins.remove(&client);
         self.subscribers.remove(&client);
+        self.apps.store(self.subscribers.len(), Ordering::SeqCst);
         self.key_cancels.remove(&client);
         // Nobody is left to answer.
         if self.subscribers.is_empty() {
@@ -670,6 +673,7 @@ impl Dispatcher {
             }
             Request::Subscribe => {
                 self.subscribers.insert(client);
+                self.apps.store(self.subscribers.len(), Ordering::SeqCst);
                 for index in 0..self.accounts.len() {
                     self.introduce(client, index);
                 }
@@ -900,6 +904,7 @@ impl Dispatcher {
 pub struct Daemon {
     input: Sender<Input>,
     next_client: Arc<AtomicU64>,
+    apps: Arc<AtomicUsize>,
     stopped: Arc<Mutex<Option<Receiver<()>>>>,
 }
 
@@ -922,6 +927,7 @@ impl Daemon {
         let mut ssh = ssh::Host::new(bridge, ssh_agent);
         ssh.reload(&store.read_settings());
         let ssh_status = ssh.status();
+        let apps = Arc::new(AtomicUsize::new(0));
         let mut dispatcher = Dispatcher {
             store: store.clone(),
             input: input.clone(),
@@ -936,6 +942,7 @@ impl Daemon {
             ssh_status,
             prompts: HashMap::new(),
             next_prompt: 1,
+            apps: apps.clone(),
         };
         for profile in store.profiles() {
             let (worker_id, worker) = dispatcher.spawn_worker(Some(profile.clone()));
@@ -957,6 +964,7 @@ impl Daemon {
         Daemon {
             input,
             next_client: Arc::new(AtomicU64::new(1)),
+            apps,
             stopped: Arc::new(Mutex::new(Some(stopped))),
         }
     }
@@ -974,6 +982,19 @@ impl Daemon {
             }),
         };
         (client, messages)
+    }
+
+    /// Whether an app is connected (subscribed).
+    pub fn app_running(&self) -> bool {
+        self.apps.load(Ordering::SeqCst) > 0
+    }
+
+    /// Stops the daemon, as [`Request::Shutdown`] does.
+    pub fn stop(&self) {
+        let _ = self.input.send(Input::Request {
+            client: 0,
+            request: Request::Shutdown,
+        });
     }
 
     /// Waits until a client stops the daemon.

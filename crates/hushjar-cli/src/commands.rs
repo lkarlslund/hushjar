@@ -535,9 +535,7 @@ fn sync(ctx: &Ctx) -> Result<(), Error> {
 }
 
 fn stop(ctx: &Ctx) -> Result<(), Error> {
-    if let Ok(conn) = Conn::open(ctx.socket()?) {
-        conn.shutdown();
-    }
+    crate::conn::stop_any(ctx.socket()?);
     Ok(())
 }
 

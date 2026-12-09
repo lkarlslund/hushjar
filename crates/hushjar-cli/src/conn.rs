@@ -13,7 +13,7 @@ use hushjar_core::vault::Item;
 use hushjar_daemon::daemon::{
     AccountInfo, Client, Daemon, FolderSummary, ItemSummary, Message, Request,
 };
-use hushjar_daemon::transport;
+use hushjar_daemon::transport::{self, ConnectError, Replace};
 use hushjar_daemon::worker::{Command, Event};
 
 use crate::Error;
@@ -24,6 +24,23 @@ pub const SLOW: Duration = Duration::from_secs(60);
 const QUICK: Duration = Duration::from_secs(15);
 /// How long a new daemon has to start listening.
 const STARTUP: Duration = Duration::from_secs(5);
+
+/// Ends the error when an app of another version runs.
+pub const RESTART_APP: &str = "quit the Hushjar app and start it again to use this hj";
+
+/// Says that a daemon of another version stopped to make way.
+const GONE: &str = "the Hushjar daemon of another version stopped";
+
+/// Stops whatever daemon runs, of any version. False when none did.
+pub fn stop_any(socket: &Path) -> bool {
+    match Conn::open_replacing(socket, Replace::Always) {
+        Ok(conn) => {
+            conn.shutdown();
+            true
+        }
+        Err(e) => matches!(e, Error::Msg(m) if m == GONE),
+    }
+}
 
 /// The data folder and the daemon's socket for it.
 pub fn locate() -> Result<(PathBuf, PathBuf), Error> {
@@ -47,8 +64,10 @@ pub fn open_store(root: PathBuf) -> std::io::Result<Arc<Store>> {
 /// `hj daemon`: serves the data folder until a client stops it.
 pub fn run_daemon() -> Result<(), Error> {
     let (root, socket) = locate()?;
-    if Conn::open(&socket).is_ok() {
-        return Err(Error::msg("a Hushjar daemon is already running"));
+    match Conn::open_replacing(&socket, Replace::Headless) {
+        Ok(_) => return Err(Error::msg("a Hushjar daemon is already running")),
+        Err(e) if e.is_other_version() => return Err(e),
+        Err(_) => {}
     }
     let store =
         open_store(root).map_err(|e| Error::msg(format!("cannot open the data folder: {e}")))?;
@@ -98,8 +117,26 @@ pub struct Conn {
 impl Conn {
     /// Connects to a running daemon.
     pub fn open(socket: &Path) -> Result<Conn, Error> {
-        let (client, messages) = transport::connect(socket)
-            .map_err(|e| Error::msg(format!("no Hushjar daemon is running: {e}")))?;
+        Self::open_replacing(socket, Replace::Never)
+    }
+
+    /// Connects; a daemon of another version does what `replace` says.
+    /// When it stops to make way, this waits until it is gone and reports
+    /// [`Gone`] so the caller can start the new one.
+    fn open_replacing(socket: &Path, replace: Replace) -> Result<Conn, Error> {
+        let (client, messages) = match transport::connect(socket, replace) {
+            Ok(connection) => connection,
+            Err(ConnectError::OtherVersion {
+                stopping: true, ..
+            }) => {
+                transport::wait_gone(socket);
+                return Err(Error::msg(GONE));
+            }
+            Err(e @ ConnectError::OtherVersion { .. }) => {
+                return Err(Error::msg(format!("{e}; {RESTART_APP}")));
+            }
+            Err(e) => return Err(Error::msg(format!("no Hushjar daemon is running: {e}"))),
+        };
         let deadline = Instant::now() + QUICK;
         loop {
             let left = deadline.saturating_duration_since(Instant::now());
@@ -117,10 +154,13 @@ impl Conn {
         }
     }
 
-    /// Connects, starting the daemon first when none answers.
+    /// Connects, starting the daemon first when none answers. A daemon of
+    /// another version without an app (an upgrade happened) is replaced.
     pub fn open_or_start(socket: &Path) -> Result<Conn, Error> {
-        if let Ok(conn) = Conn::open(socket) {
-            return Ok(conn);
+        match Conn::open_replacing(socket, Replace::Headless) {
+            Ok(conn) => return Ok(conn),
+            Err(e) if e.is_other_version() => return Err(e),
+            Err(_) => {}
         }
         spawn_daemon()?;
         let deadline = Instant::now() + STARTUP;

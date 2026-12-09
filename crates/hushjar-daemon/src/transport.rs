@@ -4,6 +4,12 @@
 //! Each message is a frame: its length as four bytes (big-endian), then the
 //! message as JSON. Frames carry decrypted secrets, so their buffers are
 //! wiped after use.
+//!
+//! The daemon, the app and `hj` must be the same version: the messages
+//! change between versions without notice. So every connection starts with
+//! a handshake whose three frames ([`Hello`], [`Greeting`], [`Verdict`])
+//! never change. A client that finds another version can ask the daemon to
+//! stop, so that the new version can take its place (see [`Replace`]).
 
 use std::io::{self, ErrorKind};
 #[cfg(unix)]
@@ -13,7 +19,7 @@ use std::sync::mpsc::Receiver;
 #[cfg(unix)]
 use std::sync::mpsc::Sender;
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde::de::DeserializeOwned;
 use zeroize::Zeroizing;
 
@@ -62,6 +68,143 @@ impl Frames {
         self.buf[..4 + len].fill(0);
         self.buf.drain(..4 + len);
         value.map(Some)
+    }
+}
+
+/// The daemon's first frame. Never change it.
+#[derive(Serialize, Deserialize)]
+struct Hello {
+    hushjar: String,
+}
+
+/// The client's answer to [`Hello`]. Never change it.
+#[derive(Serialize, Deserialize)]
+struct Greeting {
+    hushjar: String,
+    #[serde(default)]
+    replace: Replace,
+}
+
+/// The daemon's last handshake frame. Never change it.
+#[derive(Serialize, Deserialize)]
+struct Verdict {
+    same: bool,
+    #[serde(default)]
+    stopping: bool,
+}
+
+/// What a daemon of another version should do when a client connects.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Replace {
+    /// Keep running; the client gives up.
+    #[default]
+    Never,
+    /// Stop unless an app is connected (`hj`: a background daemon of the
+    /// old version goes, an old app stays open).
+    Headless,
+    /// Stop, closing an old app (a newly started app takes over).
+    Always,
+}
+
+/// Why connecting failed.
+#[derive(Debug)]
+pub enum ConnectError {
+    Io(io::Error),
+    /// The daemon is another version. `stopping`: it is on its way out, so
+    /// a new one can start once its socket is gone.
+    OtherVersion { version: String, stopping: bool },
+}
+
+impl std::fmt::Display for ConnectError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            ConnectError::Io(e) => e.fmt(f),
+            ConnectError::OtherVersion { version, .. } => write!(
+                f,
+                "Hushjar {version} is running, and this is {}",
+                hushjar_core::VERSION
+            ),
+        }
+    }
+}
+
+impl std::error::Error for ConnectError {}
+
+impl From<io::Error> for ConnectError {
+    fn from(e: io::Error) -> Self {
+        ConnectError::Io(e)
+    }
+}
+
+/// How long either side waits for a handshake frame.
+const HANDSHAKE_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
+
+fn parse<T: DeserializeOwned>(value: serde_json::Value) -> io::Result<T> {
+    serde_json::from_value(value).map_err(|e| io::Error::new(ErrorKind::InvalidData, e))
+}
+
+/// The daemon's side of the handshake. True when the versions match and
+/// the connection goes on.
+fn greet_client(
+    daemon: &Daemon,
+    send: &mut dyn FnMut(&[u8]) -> io::Result<()>,
+    recv: &mut dyn FnMut() -> io::Result<serde_json::Value>,
+) -> io::Result<bool> {
+    send(&encode(&Hello {
+        hushjar: hushjar_core::VERSION.into(),
+    })?)?;
+    let greeting: Greeting = parse(recv()?)?;
+    if greeting.hushjar == hushjar_core::VERSION {
+        send(&encode(&Verdict {
+            same: true,
+            stopping: false,
+        })?)?;
+        return Ok(true);
+    }
+    let stopping = match greeting.replace {
+        Replace::Always => true,
+        Replace::Headless => !daemon.app_running(),
+        Replace::Never => false,
+    };
+    send(&encode(&Verdict {
+        same: false,
+        stopping,
+    })?)?;
+    if stopping {
+        daemon.stop();
+    }
+    Ok(false)
+}
+
+/// The client's side of the handshake.
+fn greet_daemon(
+    replace: Replace,
+    send: &mut dyn FnMut(&[u8]) -> io::Result<()>,
+    recv: &mut dyn FnMut() -> io::Result<serde_json::Value>,
+) -> Result<(), ConnectError> {
+    let hello: Hello = parse(recv()?)?;
+    send(&encode(&Greeting {
+        hushjar: hushjar_core::VERSION.into(),
+        replace,
+    })?)?;
+    let verdict: Verdict = parse(recv()?)?;
+    if verdict.same {
+        Ok(())
+    } else {
+        Err(ConnectError::OtherVersion {
+            version: hello.hushjar,
+            stopping: verdict.stopping,
+        })
+    }
+}
+
+/// Waits until nothing answers on `path` any more (a daemon asked to make
+/// way is going), for up to ten seconds.
+pub fn wait_gone(path: &Path) {
+    let deadline = std::time::Instant::now() + HANDSHAKE_WAIT;
+    while std::time::Instant::now() < deadline && imp::answers(path) {
+        std::thread::sleep(std::time::Duration::from_millis(50));
     }
 }
 
@@ -122,9 +265,11 @@ pub fn data_root() -> Option<(PathBuf, bool)> {
     }
 }
 
-/// Connects to the daemon at `path`. The first message is the welcome.
-pub fn connect(path: &Path) -> io::Result<(Client, Receiver<Message>)> {
-    imp::connect(path)
+/// Connects to the daemon at `path`. The first message is the welcome. A
+/// daemon of another version does what `replace` asks and the connection
+/// fails with [`ConnectError::OtherVersion`].
+pub fn connect(path: &Path, replace: Replace) -> Result<(Client, Receiver<Message>), ConnectError> {
+    imp::connect(path, replace)
 }
 
 /// Serves `daemon` on `path` until the process ends or the returned value
@@ -137,8 +282,7 @@ pub use imp::Listener;
 
 /// Hands requests from a reader to the daemon, until the connection ends.
 #[cfg(unix)]
-fn serve_requests(mut stream: impl Read, client: Client) {
-    let mut frames = Frames::default();
+fn serve_requests(mut stream: impl Read, mut frames: Frames, client: Client) {
     while let Ok(request) = read_frame::<Request>(&mut stream, &mut frames) {
         client.send(request);
     }
@@ -158,8 +302,7 @@ fn serve_messages(mut stream: impl Write, messages: Receiver<Message>) {
 
 /// The client side: hands the daemon's messages from a reader to `tx`.
 #[cfg(unix)]
-fn read_messages(mut stream: impl Read, tx: Sender<Message>) {
-    let mut frames = Frames::default();
+fn read_messages(mut stream: impl Read, mut frames: Frames, tx: Sender<Message>) {
     while let Ok(message) = read_frame::<Message>(&mut stream, &mut frames) {
         if tx.send(message).is_err() {
             break;
@@ -271,16 +414,10 @@ mod imp {
                     if !same_user(&stream) {
                         continue;
                     }
-                    let Ok(writer) = stream.try_clone() else {
-                        continue;
-                    };
-                    let (client, messages) = daemon.connect();
-                    let _ = std::thread::Builder::new()
-                        .name("hushjar-daemon-out".into())
-                        .spawn(move || serve_messages(writer, messages));
+                    let daemon = daemon.clone();
                     let _ = std::thread::Builder::new()
                         .name("hushjar-daemon-in".into())
-                        .spawn(move || serve_requests(stream, client));
+                        .spawn(move || serve(&daemon, stream));
                 }
             })?;
         Ok(Listener {
@@ -289,13 +426,48 @@ mod imp {
         })
     }
 
-    pub fn connect(path: &Path) -> io::Result<(Client, Receiver<Message>)> {
-        let stream = UnixStream::connect(path)?;
-        let reader = stream.try_clone()?;
+    /// One connection on the daemon's side: the handshake, then requests
+    /// in this thread and messages in another.
+    fn serve(daemon: &Daemon, stream: UnixStream) {
+        let Ok(mut writer) = stream.try_clone() else {
+            return;
+        };
+        let mut reader = stream;
+        let mut frames = Frames::default();
+        let _ = reader.set_read_timeout(Some(HANDSHAKE_WAIT));
+        let same = greet_client(daemon, &mut |frame| writer.write_all(frame), &mut || {
+            read_frame(&mut reader, &mut frames)
+        });
+        if !matches!(same, Ok(true)) || reader.set_read_timeout(None).is_err() {
+            return;
+        }
+        let (client, messages) = daemon.connect();
+        let _ = std::thread::Builder::new()
+            .name("hushjar-daemon-out".into())
+            .spawn(move || serve_messages(writer, messages));
+        serve_requests(reader, frames, client);
+    }
+
+    pub fn answers(path: &Path) -> bool {
+        UnixStream::connect(path).is_ok()
+    }
+
+    pub fn connect(
+        path: &Path,
+        replace: Replace,
+    ) -> Result<(Client, Receiver<Message>), ConnectError> {
+        let mut stream = UnixStream::connect(path)?;
+        let mut reader = stream.try_clone()?;
+        let mut frames = Frames::default();
+        reader.set_read_timeout(Some(HANDSHAKE_WAIT))?;
+        greet_daemon(replace, &mut |frame| stream.write_all(frame), &mut || {
+            read_frame(&mut reader, &mut frames)
+        })?;
+        reader.set_read_timeout(None)?;
         let (tx, rx) = channel();
         std::thread::Builder::new()
             .name("hushjar-daemon-client".into())
-            .spawn(move || read_messages(reader, tx))?;
+            .spawn(move || read_messages(reader, frames, tx))?;
         let writer = std::sync::Mutex::new(stream);
         let client = Client::remote(move |request: &Request| {
             let frame = encode(request)?;
@@ -381,9 +553,42 @@ mod imp {
         }
     }
 
-    /// One connection on the daemon's side, in one thread.
-    fn serve(mut pipe: Pipe, client: Client, messages: Receiver<Message>, stop: &AtomicBool) {
+    /// Reads one frame, polling, until `HANDSHAKE_WAIT` has passed.
+    fn recv_polling(pipe: &mut Pipe, frames: &mut Frames) -> io::Result<serde_json::Value> {
+        let deadline = std::time::Instant::now() + HANDSHAKE_WAIT;
+        loop {
+            if let Some(value) = frames.next()? {
+                return Ok(value);
+            }
+            if !read_some(pipe, frames)? {
+                if std::time::Instant::now() > deadline {
+                    return Err(ErrorKind::TimedOut.into());
+                }
+                std::thread::sleep(POLL);
+            }
+        }
+    }
+
+    pub fn answers(path: &Path) -> bool {
+        Pipe::connect_by_path(path).is_ok()
+    }
+
+    /// One connection on the daemon's side, in one thread: the handshake,
+    /// then requests and messages.
+    fn serve(mut pipe: Pipe, daemon: &Daemon, stop: &AtomicBool) {
         let mut frames = Frames::default();
+        let same = {
+            let pipe = std::cell::RefCell::new(&mut pipe);
+            greet_client(
+                daemon,
+                &mut |frame| write_all(&mut pipe.borrow_mut(), frame),
+                &mut || recv_polling(&mut pipe.borrow_mut(), &mut frames),
+            )
+        };
+        if !matches!(same, Ok(true)) {
+            return;
+        }
+        let (client, messages) = daemon.connect();
         while !stop.load(Ordering::SeqCst) {
             let mut idle = true;
             match read_some(&mut pipe, &mut frames) {
@@ -443,11 +648,11 @@ mod imp {
                 while !accept_stop.load(Ordering::SeqCst) {
                     match listener.accept() {
                         Ok(pipe) => {
-                            let (client, messages) = daemon.connect();
+                            let daemon = daemon.clone();
                             let stop = accept_stop.clone();
                             let _ = std::thread::Builder::new()
                                 .name("hushjar-daemon-conn".into())
-                                .spawn(move || serve(pipe, client, messages, &stop));
+                                .spawn(move || serve(pipe, &daemon, &stop));
                         }
                         Err(e) if e.kind() == ErrorKind::WouldBlock => std::thread::sleep(POLL),
                         Err(_) => std::thread::sleep(Duration::from_millis(200)),
@@ -457,16 +662,28 @@ mod imp {
         Ok(Listener { stop })
     }
 
-    pub fn connect(path: &Path) -> io::Result<(Client, Receiver<Message>)> {
-        let pipe = Pipe::connect_by_path(path)?;
+    pub fn connect(
+        path: &Path,
+        replace: Replace,
+    ) -> Result<(Client, Receiver<Message>), ConnectError> {
+        let mut pipe = Pipe::connect_by_path(path)?;
         pipe.set_nonblocking(true)?;
+        let mut frames = Frames::default();
+        {
+            let pipe = std::cell::RefCell::new(&mut pipe);
+            greet_daemon(
+                replace,
+                &mut |frame| write_all(&mut pipe.borrow_mut(), frame),
+                &mut || recv_polling(&mut pipe.borrow_mut(), &mut frames),
+            )?;
+        }
         let pipe = Arc::new(Mutex::new(pipe));
         let (tx, rx) = channel();
         let reader = pipe.clone();
         std::thread::Builder::new()
             .name("hushjar-daemon-client".into())
             .spawn(move || {
-                let mut frames = Frames::default();
+                let mut frames = frames;
                 loop {
                     let read = {
                         let mut pipe = reader.lock().unwrap_or_else(|p| p.into_inner());
@@ -513,8 +730,15 @@ mod imp {
         Err(ErrorKind::Unsupported.into())
     }
 
-    pub fn connect(_path: &Path) -> io::Result<(Client, Receiver<Message>)> {
-        Err(ErrorKind::Unsupported.into())
+    pub fn answers(_path: &Path) -> bool {
+        false
+    }
+
+    pub fn connect(
+        _path: &Path,
+        _replace: Replace,
+    ) -> Result<(Client, Receiver<Message>), ConnectError> {
+        Err(ConnectError::Io(ErrorKind::Unsupported.into()))
     }
 }
 
@@ -542,6 +766,99 @@ mod tests {
         assert!(frames.next::<Request>().unwrap().is_none());
     }
 
+    /// Runs the daemon's side of the handshake against a client that
+    /// claims `version` and asks for `replace`; returns whether the
+    /// connection goes on and the verdict sent.
+    fn handshake(daemon: &Daemon, version: &str, replace: Replace) -> (bool, Verdict) {
+        let mut sent = Frames::default();
+        let greeting = serde_json::to_value(Greeting {
+            hushjar: version.into(),
+            replace,
+        })
+        .unwrap();
+        let same = greet_client(
+            daemon,
+            &mut |frame| {
+                sent.feed(frame);
+                Ok(())
+            },
+            &mut || Ok(greeting.clone()),
+        )
+        .unwrap();
+        let hello: Hello = sent.next().unwrap().unwrap();
+        assert_eq!(hello.hushjar, hushjar_core::VERSION);
+        (same, sent.next().unwrap().unwrap())
+    }
+
+    fn temp_daemon(name: &str) -> (Daemon, std::path::PathBuf) {
+        let dir = std::env::temp_dir().join(format!("hushjar-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let store = std::sync::Arc::new(hushjar_core::store::Store::open(dir.clone()).unwrap());
+        (Daemon::start_with(store, false), dir)
+    }
+
+    #[test]
+    fn the_same_version_goes_on() {
+        let (daemon, dir) = temp_daemon("same");
+        let (same, verdict) = handshake(&daemon, hushjar_core::VERSION, Replace::Always);
+        assert!(same && verdict.same && !verdict.stopping);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn another_version_stops_the_daemon_only_when_asked() {
+        let (daemon, dir) = temp_daemon("other");
+        let (same, verdict) = handshake(&daemon, "r0001", Replace::Never);
+        assert!(!same && !verdict.same && !verdict.stopping);
+
+        // hj leaves a daemon with an app alone...
+        let (app, app_rx) = daemon.connect();
+        app.send(Request::Subscribe);
+        assert!(matches!(app_rx.recv().unwrap(), Message::Welcome { .. }));
+        while !daemon.app_running() {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let (_, verdict) = handshake(&daemon, "r0001", Replace::Headless);
+        assert!(!verdict.stopping);
+        // ...but a new app replaces it.
+        let (_, verdict) = handshake(&daemon, "r0001", Replace::Always);
+        assert!(verdict.stopping);
+        daemon.wait();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn hj_replaces_a_daemon_without_an_app() {
+        let (daemon, dir) = temp_daemon("headless");
+        let (_, verdict) = handshake(&daemon, "r0001", Replace::Headless);
+        assert!(verdict.stopping);
+        daemon.wait();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_client_learns_the_other_version() {
+        let frames = [
+            serde_json::to_value(Hello {
+                hushjar: "r0001".into(),
+            })
+            .unwrap(),
+            serde_json::to_value(Verdict {
+                same: false,
+                stopping: true,
+            })
+            .unwrap(),
+        ];
+        let mut next = frames.into_iter();
+        let result = greet_daemon(Replace::Headless, &mut |_| Ok(()), &mut || {
+            Ok(next.next().unwrap())
+        });
+        assert!(matches!(
+            result,
+            Err(ConnectError::OtherVersion { version, stopping: true }) if version == "r0001"
+        ));
+    }
+
     #[test]
     fn folders_get_their_own_socket() {
         let a = folder_tag(Path::new("/home/a/.local/share/hushjar"));
@@ -562,7 +879,7 @@ mod tests {
         let _listener = listen(&daemon, &socket).unwrap();
         // A second daemon on the same socket is refused.
         assert!(listen(&daemon, &socket).is_err());
-        let (client, messages) = connect(&socket).unwrap();
+        let (client, messages) = connect(&socket, Replace::Never).unwrap();
         assert!(matches!(messages.recv().unwrap(), Message::Welcome { .. }));
         client.send(Request::List);
         assert!(matches!(

@@ -26,6 +26,11 @@ impl Error {
     pub fn msg(message: impl Into<String>) -> Error {
         Error::Msg(message.into())
     }
+
+    /// Whether an app of another version holds the daemon.
+    pub fn is_other_version(&self) -> bool {
+        matches!(self, Error::Msg(m) if m.ends_with(conn::RESTART_APP))
+    }
 }
 
 impl From<std::io::Error> for Error {

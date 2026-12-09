@@ -35,7 +35,8 @@ pub const APP_ID: &str = hushjar_daemon::APP_ID;
 /// data folder (started by `hj`, or by another launch of the app), the app
 /// connects to it; otherwise it hosts the daemon itself and serves it on
 /// the socket for `hj`. A second launch of the app brings up the first
-/// one's window and ends.
+/// one's window and ends, unless the first is another version (see
+/// `hushjar_daemon::transport`).
 pub fn run(root: std::path::PathBuf) -> Result<(), Box<dyn std::error::Error>> {
     use hushjar_daemon::daemon::{Daemon, Message, Request};
     use hushjar_daemon::transport;
@@ -54,7 +55,18 @@ pub fn run(root: std::path::PathBuf) -> Result<(), Box<dyn std::error::Error>> {
         })
         .flatten();
     let mut _hosted = None;
-    let (client, messages) = match socket.as_deref().map(transport::connect) {
+    // An app of this version takes over from any other version: after an
+    // upgrade, the old app (or background daemon) stops, locking its
+    // accounts, and this one starts the daemon afresh.
+    let connected = socket
+        .as_deref()
+        .map(|path| transport::connect(path, transport::Replace::Always));
+    if let (Some(Err(transport::ConnectError::OtherVersion { .. })), Some(path)) =
+        (&connected, socket.as_deref())
+    {
+        transport::wait_gone(path);
+    }
+    let (client, messages) = match connected {
         Some(Ok(connection)) => connection,
         _ => {
             // Snapshot runs leave the SSH agent alone.
