@@ -62,6 +62,8 @@ pub struct Prefs {
     pub start_in_tray: bool,
     /// Show website icons for logins, fetched from the account's server.
     pub website_icons: bool,
+    /// Let `hj` read unlocked vaults. The daemon reads this key itself.
+    pub cli_access: bool,
 }
 
 impl Default for Prefs {
@@ -79,6 +81,7 @@ impl Default for Prefs {
             close_to_tray: false,
             start_in_tray: false,
             website_icons: true,
+            cli_access: true,
         }
     }
 }
@@ -122,6 +125,7 @@ impl Prefs {
             close_to_tray: flag("close_to_tray", d.close_to_tray),
             start_in_tray: flag("start_in_tray", d.start_in_tray),
             website_icons: flag("website_icons", d.website_icons),
+            cli_access: flag("cli_access", d.cli_access),
         }
     }
 
@@ -150,6 +154,7 @@ impl Prefs {
             "close_to_tray": self.close_to_tray,
             "start_in_tray": self.start_in_tray,
             "website_icons": self.website_icons,
+            "cli_access": self.cli_access,
         });
     }
 
@@ -166,6 +171,13 @@ impl Prefs {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn lock_after_matches_the_daemon() {
+        let ours: Vec<Option<u64>> = LOCK_AFTER.iter().map(|(_, s)| *s).collect();
+        assert_eq!(ours, hushjar_daemon::daemon::LOCK_AFTER_SECONDS);
+        assert_eq!(Prefs::default().lock_after, 2);
+    }
+
     use super::*;
 
     #[test]

@@ -32,7 +32,7 @@ use crate::crypto::{self, Kdf, SymmetricKey};
 use crate::vault::{Item, ItemKind, Keys, Vault};
 
 /// Whose items an export covers.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Scope<'a> {
     /// The personal vault: items without an organisation, with folders.
     Personal,

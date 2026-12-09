@@ -46,7 +46,7 @@ thiserror = "2.0.21"
 tungstenite = { version = "0.30.0", default-features = false, features = ["handshake", "rustls-tls-webpki-roots"] }
 ureq = { version = "3.5.2", features = ["json"] }
 uuid = { version = "1.29.3", features = ["v4"] }
-zeroize = { version = "1.9.2", features = ["derive"] }
+zeroize = { version = "1.9.2", features = ["derive", "serde"] }
 
 # authenticator 0.5 passes std's raw handles where winapi's own c_void is
 # expected, which only compiles when winapi's "std" feature makes the two the

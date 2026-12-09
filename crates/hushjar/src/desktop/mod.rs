@@ -12,7 +12,7 @@
 //! forwards them to the UI with `slint::invoke_from_event_loop`.
 
 pub mod autostart;
-pub mod keyring;
+pub use hushjar_daemon::keyring;
 #[allow(dead_code, reason = "a complete API; the app uses part of it so far")]
 pub mod notify;
 #[allow(dead_code, reason = "a complete API; the app uses part of it so far")]

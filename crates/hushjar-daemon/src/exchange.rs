@@ -5,7 +5,7 @@
 use hushjar_core::exchange::import::{Format, ImportSummary, ParsedImport};
 
 /// What an export file looks like.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum ExportFormat {
     Json,
     EncryptedJson,
@@ -59,7 +59,7 @@ impl ExportFormat {
 }
 
 /// Whose items an export covers, owned so it can travel to the worker.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum ExportScope {
     Personal,
     Organization(String),

@@ -20,5 +20,7 @@ deb_version="${number:-0}-1~ubuntu$VERSION_ID"
 arch=$(dpkg --print-architecture)
 mkdir -p dist
 out="dist/hushjar-$version-ubuntu$VERSION_ID-$arch.deb"
+# cargo-deb builds the app; the hj command is one of its assets.
+cargo build --release --locked -p hushjar-cli
 cargo deb --locked -p hushjar --deb-version "$deb_version" --output "$out"
 echo "$out"

@@ -1,0 +1,217 @@
+//! The connection to the daemon, starting it when needed, and running it.
+//!
+//! `hj` never subscribes: the daemon then sends it only the answers to its
+//! own requests, without vaults.
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::mpsc::{Receiver, RecvTimeoutError};
+use std::time::{Duration, Instant};
+
+use hushjar_core::store::Store;
+use hushjar_core::vault::Item;
+use hushjar_daemon::daemon::{
+    AccountInfo, Client, Daemon, FolderSummary, ItemSummary, Message, Request,
+};
+use hushjar_daemon::transport;
+use hushjar_daemon::worker::{Command, Event};
+
+use crate::Error;
+
+/// How long an unlock, sync, save or trash may take.
+pub const SLOW: Duration = Duration::from_secs(60);
+/// How long a question the daemon answers from memory may take.
+const QUICK: Duration = Duration::from_secs(15);
+/// How long a new daemon has to start listening.
+const STARTUP: Duration = Duration::from_secs(5);
+
+/// The data folder and the daemon's socket for it.
+pub fn locate() -> Result<(PathBuf, PathBuf), Error> {
+    let (root, default) = transport::data_root()
+        .ok_or_else(|| Error::msg("cannot find Hushjar's data folder; set HUSHJAR_DATA_DIR"))?;
+    let socket = transport::socket_path(&root, default).ok_or_else(|| {
+        Error::msg("no place for the daemon's socket; set XDG_RUNTIME_DIR or HUSHJAR_DAEMON_SOCKET")
+    })?;
+    Ok((root, socket))
+}
+
+/// Opens the account store in `root`.
+pub fn open_store(root: PathBuf) -> std::io::Result<Arc<Store>> {
+    let mut store = Store::open(root)?;
+    if let Some(keyring) = hushjar_daemon::keyring::system() {
+        store = store.with_keyring(keyring);
+    }
+    Ok(Arc::new(store))
+}
+
+/// `hj daemon`: serves the data folder until a client stops it.
+pub fn run_daemon() -> Result<(), Error> {
+    let (root, socket) = locate()?;
+    if Conn::open(&socket).is_ok() {
+        return Err(Error::msg("a Hushjar daemon is already running"));
+    }
+    let store =
+        open_store(root).map_err(|e| Error::msg(format!("cannot open the data folder: {e}")))?;
+    let daemon = Daemon::start(store);
+    let listener = transport::listen(&daemon, &socket)
+        .map_err(|e| Error::msg(format!("cannot listen on {}: {e}", socket.display())))?;
+    daemon.wait();
+    drop(listener);
+    Ok(())
+}
+
+/// Starts `hj daemon` in the background, detached from this terminal.
+fn spawn_daemon() -> Result<(), Error> {
+    let exe = std::env::current_exe()
+        .map_err(|e| Error::msg(format!("cannot find the hj program: {e}")))?;
+    let mut command = std::process::Command::new(exe);
+    command
+        .arg("daemon")
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        command.process_group(0);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const DETACHED_PROCESS: u32 = 0x0000_0008;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        command.creation_flags(DETACHED_PROCESS | CREATE_NO_WINDOW);
+    }
+    command
+        .spawn()
+        .map_err(|e| Error::msg(format!("cannot start the Hushjar daemon: {e}")))?;
+    Ok(())
+}
+
+/// A connection that has had its welcome.
+pub struct Conn {
+    client: Client,
+    messages: Receiver<Message>,
+    pub accounts: Vec<AccountInfo>,
+}
+
+impl Conn {
+    /// Connects to a running daemon.
+    pub fn open(socket: &Path) -> Result<Conn, Error> {
+        let (client, messages) = transport::connect(socket)
+            .map_err(|e| Error::msg(format!("no Hushjar daemon is running: {e}")))?;
+        let deadline = Instant::now() + QUICK;
+        loop {
+            let left = deadline.saturating_duration_since(Instant::now());
+            match messages.recv_timeout(left) {
+                Ok(Message::Welcome { accounts, .. }) => {
+                    return Ok(Conn {
+                        client,
+                        messages,
+                        accounts,
+                    });
+                }
+                Ok(_) => continue,
+                Err(_) => return Err(Error::msg("the Hushjar daemon did not answer")),
+            }
+        }
+    }
+
+    /// Connects, starting the daemon first when none answers.
+    pub fn open_or_start(socket: &Path) -> Result<Conn, Error> {
+        if let Ok(conn) = Conn::open(socket) {
+            return Ok(conn);
+        }
+        spawn_daemon()?;
+        let deadline = Instant::now() + STARTUP;
+        loop {
+            std::thread::sleep(Duration::from_millis(50));
+            match Conn::open(socket) {
+                Ok(conn) => return Ok(conn),
+                Err(_) if Instant::now() < deadline => {}
+                Err(_) => return Err(Error::msg("the Hushjar daemon did not start")),
+            }
+        }
+    }
+
+    pub fn send(&self, request: Request) {
+        self.client.send(request);
+    }
+
+    pub fn command(&self, account: &str, command: Command) {
+        self.client.command(account, command);
+    }
+
+    /// The next message, within `deadline`. Ending messages become errors.
+    fn next(&self, deadline: Instant, what: &str) -> Result<Message, Error> {
+        let left = deadline.saturating_duration_since(Instant::now());
+        match self.messages.recv_timeout(left) {
+            Ok(Message::Closing) => Err(Error::msg("the Hushjar daemon stopped")),
+            Ok(Message::Denied { message }) => Err(Error::msg(message)),
+            Ok(message) => Ok(message),
+            Err(RecvTimeoutError::Timeout) => Err(Error::msg(format!(
+                "timed out waiting for the daemon to {what}"
+            ))),
+            Err(RecvTimeoutError::Disconnected) => {
+                Err(Error::msg("lost the connection to the Hushjar daemon"))
+            }
+        }
+    }
+
+    /// The items and folders of the unlocked accounts.
+    pub fn list(&self) -> Result<(Vec<ItemSummary>, Vec<FolderSummary>), Error> {
+        self.send(Request::List);
+        let deadline = Instant::now() + QUICK;
+        loop {
+            if let Message::Items { items, folders } = self.next(deadline, "list the items")? {
+                return Ok((items, folders));
+            }
+        }
+    }
+
+    /// One item with its secrets.
+    pub fn get(&self, account: &str, id: &str) -> Result<Box<Item>, Error> {
+        self.send(Request::Get {
+            account: account.to_string(),
+            id: id.to_string(),
+        });
+        let deadline = Instant::now() + QUICK;
+        loop {
+            if let Message::Item { item, .. } = self.next(deadline, "fetch the item")? {
+                return Ok(item);
+            }
+        }
+    }
+
+    /// Waits for the event about `account` that `decide` turns into an
+    /// answer; it returns `None` for events to pass over.
+    pub fn wait<T>(
+        &self,
+        account: &str,
+        timeout: Duration,
+        what: &str,
+        mut decide: impl FnMut(Event) -> Option<Result<T, Error>>,
+    ) -> Result<T, Error> {
+        let deadline = Instant::now() + timeout;
+        loop {
+            if let Message::Event { account: a, event } = self.next(deadline, what)?
+                && a == account
+                && let Some(answer) = decide(event)
+            {
+                return answer;
+            }
+        }
+    }
+
+    /// Stops the daemon and waits until it says so.
+    pub fn shutdown(self) {
+        self.send(Request::Shutdown);
+        let deadline = Instant::now() + STARTUP;
+        while Instant::now() < deadline {
+            match self.next(deadline, "stop") {
+                Ok(_) => {}
+                Err(_) => break,
+            }
+        }
+    }
+}

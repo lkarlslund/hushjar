@@ -4,11 +4,9 @@
 //! signing in for a logged-out account whose unlock needed more than the
 //! password.
 
-use std::sync::mpsc::Sender;
-
 use super::*;
 use crate::SignInData;
-use crate::worker::{Second, SignInRequest};
+use crate::worker::{Second, SignInRequest, Tx};
 
 /// Form stages, as `SignInForm.stage` numbers them.
 pub(super) const CREDENTIALS: i32 = 0;
@@ -85,13 +83,13 @@ fn parse_server(choice: i32, url: &str) -> Result<Server, String> {
 
 /// Where this sign-in's commands go: the saved account's own worker when
 /// signing in again, otherwise the form's worker (started on first use).
-fn flow_tx(state: &mut State) -> Option<Sender<Command>> {
+fn flow_tx(state: &mut State) -> Option<Tx> {
     if let Some(id) = state.sign_in.existing.clone() {
         let index = state.account_index(&id)?;
         return Some(state.accounts[index].worker.tx.clone());
     }
     if state.sign_in.worker.is_none() {
-        state.sign_in.worker = Some(Worker::spawn(state.store.clone(), None, emitter()));
+        state.sign_in.worker = Some(Worker::sign_in(&state.client));
     }
     state.sign_in.worker.as_ref().map(|w| w.tx.clone())
 }
@@ -267,9 +265,13 @@ fn use_security_key(win: &AppWindow, st: &Shared, remember: bool) {
 }
 
 fn stop_security_key(win: &AppWindow, st: &Shared) {
-    if let Some(cancel) = st.borrow_mut().sign_in.key_cancel.take() {
+    let mut state = st.borrow_mut();
+    if let Some(cancel) = state.sign_in.key_cancel.take() {
         cancel.cancel();
+        // A daemon in another process has its own copy of the flag.
+        state.client.send(Request::CancelSecurityKey);
     }
+    drop(state);
     render_sign_in(win, st);
 }
 
@@ -329,6 +331,7 @@ pub(super) fn cancel_sign_in(win: &AppWindow, st: &Shared) {
         let mut state = st.borrow_mut();
         if let Some(cancel) = state.sign_in.key_cancel.take() {
             cancel.cancel();
+            state.client.send(Request::CancelSecurityKey);
         }
         if (state.sign_in.stage == DEVICE_LOGIN || state.sign_in.via_device)
             && let Some(tx) = flow_tx(&mut state)
@@ -594,11 +597,13 @@ fn signed_in(win: &AppWindow, st: &Shared, profile: Profile, vault: Vault, synce
     }
     {
         let mut state = st.borrow_mut();
-        // The worker that signed in keeps the session and becomes
-        // this account's worker; it now reports under the account's ID.
-        let Some(worker) = state.sign_in.worker.take() else {
+        // The worker that signed in keeps the session and becomes this
+        // account's worker in the daemon; it now reports under the
+        // account's ID.
+        if state.sign_in.worker.take().is_none() {
             return;
-        };
+        }
+        let worker = Worker::account(&state.client, &key);
         state.sign_in = SignIn::default();
         if let Some(existing) = state.account_index(&key) {
             state.accounts.remove(existing);

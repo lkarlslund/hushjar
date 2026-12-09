@@ -1,0 +1,45 @@
+[package]
+name = "hushjar-daemon"
+description = "Holds Hushjar's unlocked accounts and serves the app and the hj command"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+hushjar-core.workspace = true
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
+zeroize = "1.9.2"
+
+# The system keyring (src/keyring.rs), where PINs and other secrets that
+# must not sit in the data folder go.
+[target.'cfg(target_os = "linux")'.dependencies]
+futures-lite = "2"
+zbus = "5"
+
+[target.'cfg(windows)'.dependencies.windows-sys]
+version = "0.61"
+features = ["Win32_Foundation", "Win32_Security_Credentials"]
+
+[target.'cfg(target_os = "macos")'.dependencies]
+core-foundation = "0.9"
+
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1.1.6", features = ["net", "process"] }
+
+[target.'cfg(windows)'.dependencies]
+# The daemon's named pipe and its owner-only security descriptor.
+interprocess = "2.4.10"
+widestring = "1.0.2"
+
+[dev-dependencies]
+getrandom = "0.4"
+# For the worker's tests against a Vaultwarden test server.
+ureq = { version = "3.5.2", features = ["json"] }
+uuid = { version = "1.29.3", features = ["v4"] }
+
+[lints]
+workspace = true

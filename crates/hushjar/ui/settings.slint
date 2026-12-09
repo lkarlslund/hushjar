@@ -33,6 +33,7 @@ export global SettingsData {
     in-out property <bool> tray;
     in-out property <bool> close-to-tray;
     in-out property <bool> website-icons;
+    in-out property <bool> cli-access;
     in-out property <bool> start-in-tray;
     in-out property <bool> start-on-login;
     // For the next PIN set: keep it in memory only, so the master password
@@ -465,6 +466,17 @@ export component SettingsPane inherits Rectangle {
                         enabled: SettingsData.desktop-available;
                         toggled => {
                             SettingsData.start-on-login = self.checked;
+                            SettingsData.changed();
+                        }
+                    }
+                }
+                Row {
+                    label: "Command-line access";
+                    tip: "While an account is unlocked, the hj command, and any program you run, can read its items.";
+                    Toggle {
+                        checked: SettingsData.cli-access;
+                        toggled => {
+                            SettingsData.cli-access = self.checked;
                             SettingsData.changed();
                         }
                     }

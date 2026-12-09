@@ -1,0 +1,555 @@
+//! The command line, parsed by hand: a command, its arguments and its
+//! options. `--account A` is accepted before or after the command.
+
+use crate::Error;
+
+/// A column of `hj list` and `hj search`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Field {
+    Name,
+    User,
+    Folder,
+    Id,
+    Uri,
+    Type,
+    Account,
+}
+
+impl Field {
+    fn parse(name: &str) -> Result<Field, Error> {
+        Ok(match name.trim() {
+            "name" => Field::Name,
+            "user" | "username" => Field::User,
+            "folder" => Field::Folder,
+            "id" => Field::Id,
+            "uri" | "url" => Field::Uri,
+            "type" => Field::Type,
+            "account" => Field::Account,
+            other => return Err(Error::msg(format!("unknown field '{other}'"))),
+        })
+    }
+
+    fn parse_list(list: &str) -> Result<Vec<Field>, Error> {
+        list.split(',')
+            .filter(|f| !f.trim().is_empty())
+            .map(Field::parse)
+            .collect()
+    }
+}
+
+/// What picks one item: a name, ID or address, and optionally the user
+/// name and folder.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Needle {
+    pub needle: String,
+    pub user: Option<String>,
+    pub folder: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Cmd {
+    Help,
+    Version,
+    Daemon,
+    Status,
+    Unlocked,
+    Unlock,
+    Lock,
+    Sync,
+    StopAgent,
+    List {
+        fields: Vec<Field>,
+    },
+    Get {
+        needle: Needle,
+        field: Option<String>,
+        full: bool,
+        raw: bool,
+    },
+    Search {
+        term: String,
+        fields: Vec<Field>,
+        folder: Option<String>,
+    },
+    Code {
+        needle: Needle,
+    },
+    History {
+        needle: Needle,
+    },
+    Generate {
+        len: Option<u8>,
+        symbols: bool,
+        only_numbers: bool,
+        nonconfusables: bool,
+        diceware: bool,
+    },
+    Add {
+        name: String,
+        user: Option<String>,
+        uris: Vec<String>,
+        folder: Option<String>,
+    },
+    Edit {
+        needle: Needle,
+    },
+    Remove {
+        needle: Needle,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Args {
+    /// `--account`: an email, local ID or server name.
+    pub account: Option<String>,
+    pub cmd: Cmd,
+}
+
+pub const USAGE: &str = "\
+Usage: hj <command> [options]
+
+Commands:
+  status                      list the accounts and whether they are unlocked
+  unlocked                    exit 0 if an account is unlocked, 1 if not
+  unlock                      unlock the locked accounts
+  lock                        lock the accounts
+  sync                        sync the unlocked accounts with their servers
+  list [--fields F,..]        list the items (fields: name,user,folder,id,uri,type,account)
+  get NEEDLE [USER]           print an item's password (or note, card number, SSH key)
+      [--folder F] [--field F] [--full] [--raw]
+  search TERM [--fields F,..] [--folder F]
+                              list the items whose name, user, URI or folder contain TERM
+  code NEEDLE [USER] [--folder F]
+                              print the item's current verification code
+  history NEEDLE [USER] [--folder F]
+                              print the item's password history
+  generate [LEN] [--no-symbols] [--only-numbers] [--nonconfusables] [--diceware]
+                              print a new password (LEN words with --diceware)
+  add NAME [USER] [--uri URI].. [--folder F]
+                              add a login; the editor opens for the password and notes
+  edit NEEDLE [USER] [--folder F]
+                              change an item's password and notes in the editor
+  remove NEEDLE [USER] [--folder F]
+                              move an item to the trash
+  stop-agent                  stop the Hushjar daemon
+  daemon                      run the daemon in the foreground
+  help, --help                show this text
+  --version                   show the version
+
+Options for every command:
+  --account A                 only the account with this email, ID or server name
+
+NEEDLE is an item's ID, its name, or an address whose host matches a URI.
+The editor is $VISUAL or $EDITOR. In it the first line is the password and
+the rest is the notes.
+";
+
+/// The options a command takes: those with a value and plain flags.
+struct Spec {
+    values: &'static [&'static str],
+    flags: &'static [&'static str],
+    /// Smallest and largest number of plain arguments.
+    args: (usize, usize),
+}
+
+#[derive(Default)]
+struct Parsed {
+    args: Vec<String>,
+    values: Vec<(&'static str, String)>,
+    flags: Vec<&'static str>,
+}
+
+impl Parsed {
+    fn value(&self, name: &str) -> Option<String> {
+        self.values
+            .iter()
+            .rev()
+            .find(|(n, _)| *n == name)
+            .map(|(_, v)| v.clone())
+    }
+
+    fn all(&self, name: &str) -> Vec<String> {
+        self.values
+            .iter()
+            .filter(|(n, _)| *n == name)
+            .map(|(_, v)| v.clone())
+            .collect()
+    }
+
+    fn flag(&self, name: &str) -> bool {
+        self.flags.contains(&name)
+    }
+
+    fn needle(&self) -> Needle {
+        Needle {
+            needle: self.args[0].clone(),
+            user: self.args.get(1).cloned(),
+            folder: self.value("folder"),
+        }
+    }
+}
+
+fn spec(command: &str) -> Option<Spec> {
+    let none: &'static [&'static str] = &[];
+    let plain = |args| Spec {
+        values: none,
+        flags: none,
+        args,
+    };
+    let needle = Spec {
+        values: &["folder"],
+        flags: none,
+        args: (1, 2),
+    };
+    Some(match command {
+        "help" | "version" | "daemon" | "status" | "unlocked" | "unlock" | "lock" | "sync"
+        | "stop-agent" => plain((0, 0)),
+        "list" => Spec {
+            values: &["fields"],
+            flags: none,
+            args: (0, 0),
+        },
+        "get" => Spec {
+            values: &["folder", "field"],
+            flags: &["full", "raw"],
+            args: (1, 2),
+        },
+        "search" => Spec {
+            values: &["fields", "folder"],
+            flags: none,
+            args: (1, 1),
+        },
+        "code" | "history" | "edit" | "remove" => needle,
+        "generate" => Spec {
+            values: none,
+            flags: &["no-symbols", "only-numbers", "nonconfusables", "diceware"],
+            args: (0, 1),
+        },
+        "add" => Spec {
+            values: &["uri", "folder"],
+            flags: none,
+            args: (1, 2),
+        },
+        _ => return None,
+    })
+}
+
+/// The command's real name for an alias.
+fn canonical(command: &str) -> &str {
+    match command {
+        "ls" => "list",
+        "rm" => "remove",
+        "gen" => "generate",
+        "totp" => "code",
+        "purge" | "stop" => "stop-agent",
+        other => other,
+    }
+}
+
+fn parse_options(
+    command: &str,
+    spec: &Spec,
+    tokens: &[String],
+    account: &mut Option<String>,
+) -> Result<Parsed, Error> {
+    let mut parsed = Parsed::default();
+    let mut tokens = tokens.iter();
+    let mut only_args = false;
+    while let Some(token) = tokens.next() {
+        if only_args || token == "-" || !token.starts_with('-') {
+            parsed.args.push(token.clone());
+            continue;
+        }
+        if token == "--" {
+            only_args = true;
+            continue;
+        }
+        let (name, inline) = match token.trim_start_matches('-').split_once('=') {
+            Some((name, value)) => (name, Some(value.to_string())),
+            None => (token.trim_start_matches('-'), None),
+        };
+        if !token.starts_with("--") {
+            return Err(Error::msg(format!(
+                "unknown option '{token}' for {command}"
+            )));
+        }
+        let mut value = |name: &str| -> Result<String, Error> {
+            match &inline {
+                Some(v) => Ok(v.clone()),
+                None => tokens
+                    .next()
+                    .cloned()
+                    .ok_or_else(|| Error::msg(format!("--{name} needs a value"))),
+            }
+        };
+        if name == "account" {
+            *account = Some(value(name)?);
+        } else if let Some(known) = spec.values.iter().find(|v| **v == name) {
+            let v = value(name)?;
+            parsed.values.push((known, v));
+        } else if let Some(known) = spec.flags.iter().find(|f| **f == name) {
+            if inline.is_some() {
+                return Err(Error::msg(format!("--{name} takes no value")));
+            }
+            parsed.flags.push(known);
+        } else {
+            return Err(Error::msg(format!(
+                "unknown option '--{name}' for {command}"
+            )));
+        }
+    }
+    let (least, most) = spec.args;
+    if parsed.args.len() < least {
+        return Err(Error::msg(format!(
+            "{command} needs more arguments; see hj help"
+        )));
+    }
+    if parsed.args.len() > most {
+        return Err(Error::msg(format!(
+            "too many arguments for {command}; see hj help"
+        )));
+    }
+    Ok(parsed)
+}
+
+/// Parses the arguments after the program's name.
+pub fn parse(tokens: &[String]) -> Result<Args, Error> {
+    let mut account = None;
+    let mut rest = tokens;
+    // Options before the command.
+    let command = loop {
+        let Some((first, tail)) = rest.split_first() else {
+            break None;
+        };
+        match first.as_str() {
+            "-h" | "--help" => {
+                rest = tail;
+                break Some("help".to_string());
+            }
+            "-V" | "--version" => {
+                rest = tail;
+                break Some("version".to_string());
+            }
+            "--account" => {
+                let (value, tail) = tail
+                    .split_first()
+                    .ok_or_else(|| Error::msg("--account needs a value"))?;
+                account = Some(value.clone());
+                rest = tail;
+            }
+            s if s.starts_with("--account=") => {
+                account = Some(s["--account=".len()..].to_string());
+                rest = tail;
+            }
+            s if s.starts_with('-') => {
+                return Err(Error::msg(format!("unknown option '{s}'; see hj help")));
+            }
+            s => {
+                rest = tail;
+                break Some(s.to_string());
+            }
+        }
+    };
+    let Some(command) = command else {
+        return Ok(Args {
+            account,
+            cmd: Cmd::Help,
+        });
+    };
+    let command = canonical(&command).to_string();
+    let Some(spec) = spec(&command) else {
+        return Err(Error::msg(format!(
+            "unknown command '{command}'; see hj help"
+        )));
+    };
+    if command == "help" || rest.iter().any(|t| t == "--help" || t == "-h") {
+        return Ok(Args {
+            account,
+            cmd: Cmd::Help,
+        });
+    }
+    let p = parse_options(&command, &spec, rest, &mut account)?;
+    let fields = |default: Field| -> Result<Vec<Field>, Error> {
+        match p.value("fields") {
+            Some(list) => {
+                let fields = Field::parse_list(&list)?;
+                if fields.is_empty() {
+                    return Err(Error::msg("--fields needs at least one field"));
+                }
+                Ok(fields)
+            }
+            None => Ok(vec![default]),
+        }
+    };
+    let cmd = match command.as_str() {
+        "version" => Cmd::Version,
+        "daemon" => Cmd::Daemon,
+        "status" => Cmd::Status,
+        "unlocked" => Cmd::Unlocked,
+        "unlock" => Cmd::Unlock,
+        "lock" => Cmd::Lock,
+        "sync" => Cmd::Sync,
+        "stop-agent" => Cmd::StopAgent,
+        "list" => Cmd::List {
+            fields: fields(Field::Name)?,
+        },
+        "get" => Cmd::Get {
+            needle: p.needle(),
+            field: p.value("field"),
+            full: p.flag("full"),
+            raw: p.flag("raw"),
+        },
+        "search" => Cmd::Search {
+            term: p.args[0].clone(),
+            fields: fields(Field::Name)?,
+            folder: p.value("folder"),
+        },
+        "code" => Cmd::Code { needle: p.needle() },
+        "history" => Cmd::History { needle: p.needle() },
+        "edit" => Cmd::Edit { needle: p.needle() },
+        "remove" => Cmd::Remove { needle: p.needle() },
+        "generate" => Cmd::Generate {
+            len: p
+                .args
+                .first()
+                .map(|s| {
+                    s.parse::<u8>()
+                        .map_err(|_| Error::msg(format!("'{s}' is not a length")))
+                })
+                .transpose()?,
+            symbols: !p.flag("no-symbols"),
+            only_numbers: p.flag("only-numbers"),
+            nonconfusables: p.flag("nonconfusables"),
+            diceware: p.flag("diceware"),
+        },
+        "add" => Cmd::Add {
+            name: p.args[0].clone(),
+            user: p.args.get(1).cloned(),
+            uris: p.all("uri"),
+            folder: p.value("folder"),
+        },
+        _ => Cmd::Help,
+    };
+    Ok(Args { account, cmd })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn args(line: &str) -> Result<Args, Error> {
+        let tokens: Vec<String> = line.split_whitespace().map(String::from).collect();
+        parse(&tokens)
+    }
+
+    fn cmd(line: &str) -> Cmd {
+        args(line).unwrap().cmd
+    }
+
+    #[test]
+    fn no_arguments_and_help_show_the_usage() {
+        assert_eq!(cmd(""), Cmd::Help);
+        assert_eq!(cmd("--help"), Cmd::Help);
+        assert_eq!(cmd("help"), Cmd::Help);
+        assert_eq!(cmd("get --help"), Cmd::Help);
+        assert_eq!(cmd("--version"), Cmd::Version);
+    }
+
+    #[test]
+    fn account_goes_before_or_after_the_command() {
+        let a = args("--account sam@example.com list").unwrap();
+        assert_eq!(a.account.as_deref(), Some("sam@example.com"));
+        let b = args("list --account=example.com").unwrap();
+        assert_eq!(b.account.as_deref(), Some("example.com"));
+        assert!(args("--account").is_err());
+    }
+
+    #[test]
+    fn get_takes_a_needle_a_user_and_options() {
+        assert_eq!(
+            cmd("get Mail sam --folder Work --field totp --full"),
+            Cmd::Get {
+                needle: Needle {
+                    needle: "Mail".into(),
+                    user: Some("sam".into()),
+                    folder: Some("Work".into()),
+                },
+                field: Some("totp".into()),
+                full: true,
+                raw: false,
+            }
+        );
+        assert!(args("get").is_err());
+        assert!(args("get a b c").is_err());
+        assert!(args("get a --bogus").is_err());
+        assert!(args("get a --full=yes").is_err());
+        assert!(args("get a --field").is_err());
+        // After `--` everything is an argument.
+        assert!(matches!(cmd("get -- --odd"), Cmd::Get { needle, .. } if needle.needle == "--odd"));
+    }
+
+    #[test]
+    fn list_fields_are_checked() {
+        assert_eq!(
+            cmd("list"),
+            Cmd::List {
+                fields: vec![Field::Name]
+            }
+        );
+        assert_eq!(
+            cmd("ls --fields name,user,folder,id,uri,type,account"),
+            Cmd::List {
+                fields: vec![
+                    Field::Name,
+                    Field::User,
+                    Field::Folder,
+                    Field::Id,
+                    Field::Uri,
+                    Field::Type,
+                    Field::Account
+                ]
+            }
+        );
+        assert!(args("list --fields name,colour").is_err());
+        assert!(args("list --fields ,").is_err());
+        assert!(args("list extra").is_err());
+    }
+
+    #[test]
+    fn add_collects_every_uri() {
+        assert_eq!(
+            cmd("add Mail sam --uri https://a.example.com --uri b.example.com --folder Work"),
+            Cmd::Add {
+                name: "Mail".into(),
+                user: Some("sam".into()),
+                uris: vec!["https://a.example.com".into(), "b.example.com".into()],
+                folder: Some("Work".into()),
+            }
+        );
+    }
+
+    #[test]
+    fn generate_flags() {
+        assert_eq!(
+            cmd("gen 20 --no-symbols --nonconfusables"),
+            Cmd::Generate {
+                len: Some(20),
+                symbols: false,
+                only_numbers: false,
+                nonconfusables: true,
+                diceware: false,
+            }
+        );
+        assert!(args("generate lots").is_err());
+    }
+
+    #[test]
+    fn aliases_and_unknown_commands() {
+        assert!(matches!(cmd("rm x"), Cmd::Remove { .. }));
+        assert!(matches!(cmd("totp x"), Cmd::Code { .. }));
+        assert_eq!(cmd("stop-agent"), Cmd::StopAgent);
+        assert!(args("frobnicate").is_err());
+        assert!(args("-x list").is_err());
+        assert!(args("status extra").is_err());
+    }
+}

@@ -75,7 +75,7 @@ impl Keys {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum ItemKind {
     Login,
     SecureNote,
@@ -114,7 +114,7 @@ impl ItemKind {
     }
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq, Zeroize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Zeroize, serde::Serialize, serde::Deserialize)]
 pub struct Uri {
     pub uri: String,
     /// Bitwarden's match detection setting, kept as sent by the server.
@@ -122,7 +122,7 @@ pub struct Uri {
     pub match_type: Option<u8>,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq, Zeroize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Zeroize, serde::Serialize, serde::Deserialize)]
 pub struct Login {
     pub username: String,
     pub password: String,
@@ -136,7 +136,7 @@ pub struct Login {
 }
 
 /// A passkey (FIDO2 credential) stored on a login, read-only.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Zeroize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Zeroize, serde::Serialize, serde::Deserialize)]
 pub struct Passkey {
     /// Identifies the passkey for [`remove_passkey`].
     pub credential_id: String,
@@ -149,7 +149,7 @@ pub struct Passkey {
     pub created: String,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq, Zeroize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Zeroize, serde::Serialize, serde::Deserialize)]
 pub struct Card {
     pub cardholder_name: String,
     pub brand: String,
@@ -181,14 +181,14 @@ pub const IDENTITY_FIELDS: [(&str, &str, bool); 18] = [
     ("country", "Country", false),
 ];
 
-#[derive(Clone, Debug, Default, PartialEq, Eq, Zeroize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Zeroize, serde::Serialize, serde::Deserialize)]
 pub struct SshKey {
     pub private_key: String,
     pub public_key: String,
     pub fingerprint: String,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum FieldType {
     Text,
     Hidden,
@@ -216,7 +216,7 @@ impl FieldType {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Zeroize)]
+#[derive(Clone, Debug, PartialEq, Eq, Zeroize, serde::Serialize, serde::Deserialize)]
 pub struct CustomField {
     pub name: String,
     pub value: String,
@@ -228,7 +228,7 @@ pub struct CustomField {
 
 /// A file attached to an item. The contents are fetched on request with
 /// `Session::download_attachment`.
-#[derive(Clone, Debug, PartialEq, Eq, Zeroize)]
+#[derive(Clone, Debug, PartialEq, Eq, Zeroize, serde::Serialize, serde::Deserialize)]
 pub struct Attachment {
     #[zeroize(skip)]
     pub id: String,
@@ -241,13 +241,13 @@ pub struct Attachment {
     pub size_name: String,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Zeroize)]
+#[derive(Clone, Debug, PartialEq, Eq, Zeroize, serde::Serialize, serde::Deserialize)]
 pub struct PasswordEntry {
     pub password: String,
     pub last_used: String,
 }
 
-#[derive(Clone, PartialEq)]
+#[derive(Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Item {
     pub id: String,
     pub organization_id: Option<String>,
@@ -364,13 +364,13 @@ impl Drop for Item {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Folder {
     pub id: String,
     pub name: String,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Collection {
     pub id: String,
     pub organization_id: String,
@@ -378,13 +378,13 @@ pub struct Collection {
     pub read_only: bool,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Organization {
     pub id: String,
     pub name: String,
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
 pub struct Vault {
     pub pending_changes: usize,
     pub conflict: String,

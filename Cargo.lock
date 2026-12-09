@@ -2487,12 +2487,12 @@ version = "0.1.0"
 dependencies = [
  "arboard",
  "async-channel",
- "core-foundation",
  "embed-resource",
  "futures-lite",
  "getrandom 0.4.3",
  "hushjar-agent",
  "hushjar-core",
+ "hushjar-daemon",
  "i-slint-backend-testing",
  "image",
  "ksni",
@@ -2503,9 +2503,6 @@ dependencies = [
  "slint",
  "slint-build",
  "thiserror 2.0.21",
- "ureq",
- "uuid",
- "windows-sys 0.61.2",
  "zbus",
  "zeroize",
 ]
@@ -2524,6 +2521,18 @@ dependencies = [
  "sysinfo",
  "thiserror 2.0.21",
  "widestring",
+ "zeroize",
+]
+
+[[package]]
+name = "hushjar-cli"
+version = "0.1.0"
+dependencies = [
+ "getrandom 0.4.3",
+ "hushjar-core",
+ "hushjar-daemon",
+ "rpassword",
+ "serde_json",
  "zeroize",
 ]
 
@@ -2557,6 +2566,26 @@ dependencies = [
  "ureq",
  "uuid",
  "winapi",
+ "zeroize",
+]
+
+[[package]]
+name = "hushjar-daemon"
+version = "0.1.0"
+dependencies = [
+ "core-foundation",
+ "futures-lite",
+ "getrandom 0.4.3",
+ "hushjar-core",
+ "interprocess",
+ "rustix 1.1.6",
+ "serde",
+ "serde_json",
+ "ureq",
+ "uuid",
+ "widestring",
+ "windows-sys 0.61.2",
+ "zbus",
  "zeroize",
 ]
 
@@ -5113,6 +5142,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "rpassword"
+version = "7.5.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1fa2c5d9304b618df61ff17f3d3485c6e1854a3d94902a49abbb8d43dfbe0464"
+dependencies = [
+ "libc",
+ "rtoolbox",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "rsa"
 version = "0.10.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5144,6 +5184,16 @@ dependencies = [
  "snafu",
  "unicode-linebreak",
  "unicode-width",
+]
+
+[[package]]
+name = "rtoolbox"
+version = "0.0.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9a1efe12a1469752d0e6ff5ebec0b6ef4924cc5c4c71046b0ec730040535819d"
+dependencies = [
+ "libc",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -7792,6 +7842,7 @@ version = "1.9.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "85ccff8a4805aba1eaa4cd4afcd49f7557dd2cf5fd79ffc37f8959466effc5aa"
 dependencies = [
+ "serde",
  "zeroize_derive",
 ]
 

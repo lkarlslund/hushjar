@@ -35,6 +35,7 @@ priority = "optional"
 depends = "$auto, libegl1, libgl1, libwayland-client0, libwayland-egl1, libxkbcommon0, libxkbcommon-x11-0, libx11-6, libx11-xcb1, libxcb1, libxcursor1, libxi6, libxrender1, libdbus-1-3"
 assets = [
     ["target/release/hushjar", "usr/bin/", "755"],
+    ["target/release/hj", "usr/bin/", "755"],
     ["../../packaging/linux/io.github.lkarlslund.Hushjar.desktop", "usr/share/applications/", "644"],
     ["../../packaging/linux/io.github.lkarlslund.Hushjar.svg", "usr/share/icons/hicolor/scalable/apps/", "644"],
     ["../../packaging/linux/io.github.lkarlslund.Hushjar.policy", "usr/share/polkit-1/actions/", "644"],
@@ -45,6 +46,7 @@ assets = [
 getrandom = "0.4"
 hushjar-agent = { version = "0.1.0", path = "../hushjar-agent" }
 hushjar-core.workspace = true
+hushjar-daemon.workspace = true
 # Decodes website icons; Slint already builds it for PNG and JPEG.
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "ico", "gif", "webp", "bmp"] }
 png = { version = "0.18", optional = true }
@@ -74,22 +76,10 @@ ksni = { version = "0.3", default-features = false, features = ["async-io", "blo
 resvg = { version = "0.49", default-features = false }
 zbus = "5"
 
-# The system keyring (src/desktop/keyring.rs). Both crates are already in
-# the build on these platforms, through winit and its dependencies.
-[target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security_Credentials"] }
-
-[target.'cfg(target_os = "macos")'.dependencies]
-core-foundation = "0.9"
-
 [dev-dependencies]
 # Slint's headless backend, to check the window's layout rules in unit tests
 # (src/layout_tests.rs). Internal to Slint, so pinned to its exact version.
 i-slint-backend-testing = "=1.19.1"
-# For the worker's tests against a Vaultwarden test server (including
-# src/worker/items.rs).
-ureq = { version = "3.5.2", features = ["json"] }
-uuid = { version = "1.29.3", features = ["v4"] }
 
 [build-dependencies]
 embed-resource = "3"

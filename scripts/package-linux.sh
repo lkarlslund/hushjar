@@ -17,10 +17,11 @@ case $(uname -m) in
 esac
 name=hushjar-$version-linux-$arch
 
-[[ ${1:-} == --no-build ]] || cargo build --release --locked -p hushjar
+[[ ${1:-} == --no-build ]] || cargo build --release --locked -p hushjar -p hushjar-cli
 stage=dist/$name
 rm -rf "$stage"
 install -Dm0755 target/release/hushjar "$stage/bin/hushjar"
+install -Dm0755 target/release/hj "$stage/bin/hj"
 install -Dm0644 "packaging/linux/$id.desktop" "$stage/share/applications/$id.desktop"
 install -Dm0644 "packaging/linux/$id.svg" "$stage/share/icons/hicolor/scalable/apps/$id.svg"
 install -Dm0644 README.md "$stage/share/doc/hushjar/README.md"
