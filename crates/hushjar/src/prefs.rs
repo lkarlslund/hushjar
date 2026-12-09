@@ -171,6 +171,13 @@ impl Prefs {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn lock_after_matches_the_daemon() {
+        let ours: Vec<Option<u64>> = LOCK_AFTER.iter().map(|(_, s)| *s).collect();
+        assert_eq!(ours, hushjar_daemon::daemon::LOCK_AFTER_SECONDS);
+        assert_eq!(Prefs::default().lock_after, 2);
+    }
+
     use super::*;
 
     #[test]

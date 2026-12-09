@@ -9,7 +9,8 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
+use std::time::{Duration, Instant};
 
 use hushjar_core::api::TwoFactorProvider;
 use hushjar_core::policy::Policies;
@@ -362,6 +363,37 @@ fn command_line_allowed(store: &Store) -> bool {
         .unwrap_or(true)
 }
 
+/// The "Lock after" choices of the settings, in seconds (`None`: only when
+/// Hushjar quits), indexed by the `lock_after` preference.
+pub const LOCK_AFTER_SECONDS: [Option<u64>; 7] = [
+    Some(60),
+    Some(5 * 60),
+    Some(15 * 60),
+    Some(30 * 60),
+    Some(60 * 60),
+    Some(4 * 60 * 60),
+    None,
+];
+
+/// The app's default "Lock after" choice: 15 minutes.
+const DEFAULT_LOCK_AFTER: usize = 2;
+
+/// How long the accounts may go unused before the daemon locks them, when
+/// no app is connected to do it.
+fn idle_limit(store: &Store) -> Option<Duration> {
+    let index = store
+        .read_settings()
+        .get("prefs")
+        .and_then(|p| p.get("lock_after"))
+        .and_then(serde_json::Value::as_u64)
+        .map_or(DEFAULT_LOCK_AFTER, |i| i as usize);
+    LOCK_AFTER_SECONDS
+        .get(index)
+        .copied()
+        .unwrap_or(LOCK_AFTER_SECONDS[DEFAULT_LOCK_AFTER])
+        .map(Duration::from_secs)
+}
+
 const CLI_OFF: &str = "Command-line access is turned off in Hushjar's settings";
 
 struct Dispatcher {
@@ -376,6 +408,8 @@ struct Dispatcher {
     subscribers: HashSet<ClientId>,
     /// The security key wait of each client's sign-in.
     key_cancels: HashMap<ClientId, Cancel>,
+    /// When a client last asked for something, for the idle lock.
+    last_use: Instant,
 }
 
 impl Dispatcher {
@@ -669,12 +703,46 @@ impl Dispatcher {
         }
     }
 
+    /// While no app is connected, the daemon locks the accounts once they
+    /// have gone unused for the "Lock after" time. With an app connected,
+    /// the app does it: it knows when the user is active.
+    fn lock_when_idle(&mut self) {
+        if !self.subscribers.is_empty() {
+            self.last_use = Instant::now();
+            return;
+        }
+        let unlocked = self.accounts.iter().any(|a| a.known.vault.is_some());
+        if !unlocked {
+            return;
+        }
+        if idle_limit(&self.store).is_some_and(|limit| self.last_use.elapsed() >= limit) {
+            for entry in self.accounts.iter().filter(|a| a.known.vault.is_some()) {
+                entry.worker.send(Command::Lock);
+            }
+            self.last_use = Instant::now();
+        }
+    }
+
     fn run(mut self, inputs: Receiver<Input>) {
-        while let Ok(input) = inputs.recv() {
+        loop {
+            let input = match inputs.recv_timeout(Duration::from_secs(5)) {
+                Ok(input) => input,
+                Err(RecvTimeoutError::Timeout) => {
+                    self.lock_when_idle();
+                    continue;
+                }
+                Err(RecvTimeoutError::Disconnected) => break,
+            };
             match input {
                 Input::Connect { client, outbox } => self.connect(client, outbox),
-                Input::Disconnect { client } => self.disconnect(client),
+                Input::Disconnect { client } => {
+                    self.disconnect(client);
+                    if self.subscribers.is_empty() {
+                        self.last_use = Instant::now();
+                    }
+                }
                 Input::Request { client, request } => {
+                    self.last_use = Instant::now();
                     if !self.request(client, request) {
                         break;
                     }
@@ -716,6 +784,7 @@ impl Daemon {
             sign_ins: HashMap::new(),
             subscribers: HashSet::new(),
             key_cancels: HashMap::new(),
+            last_use: Instant::now(),
         };
         for profile in store.profiles() {
             let (worker_id, worker) = dispatcher.spawn_worker(Some(profile.clone()));
@@ -844,6 +913,21 @@ mod tests {
             }),
             Route::OriginElseRefresh
         );
+    }
+
+    #[test]
+    fn idle_limit_follows_the_lock_after_setting() {
+        let (store, dir) = temp_store();
+        assert_eq!(idle_limit(&store), Some(Duration::from_secs(15 * 60)));
+        store
+            .write_settings(&serde_json::json!({"prefs": {"lock_after": 0}}))
+            .unwrap();
+        assert_eq!(idle_limit(&store), Some(Duration::from_secs(60)));
+        store
+            .write_settings(&serde_json::json!({"prefs": {"lock_after": 6}}))
+            .unwrap();
+        assert_eq!(idle_limit(&store), None);
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
