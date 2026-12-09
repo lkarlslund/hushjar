@@ -22,3 +22,23 @@ zeroize = "1.9.2"
 
 [lints]
 workspace = true
+
+# The huja package (scripts/package-deb.sh): no graphics libraries, for
+# servers; the hushjar package needs it.
+[package.metadata.deb]
+name = "huja"
+maintainer = "Lars Karlslund <lkarlslund@users.noreply.github.com>"
+copyright = "2026 Lars Karlslund"
+license-file = ["../../LICENSE", "0"]
+extended-description = """\
+huja reads and changes the items of Bitwarden and Vaultwarden accounts from \
+scripts, in the style of rbw. It runs Hushjar's background service, which \
+keeps the accounts unlocked and serves the vault's SSH keys as an SSH agent, \
+with or without the Hushjar app."""
+section = "utils"
+priority = "optional"
+depends = "$auto"
+assets = [
+    ["target/release/huja", "usr/bin/", "755"],
+    ["../../docs/cli.md", "usr/share/doc/huja/", "644"],
+]

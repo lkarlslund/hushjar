@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Builds a release and packs it as dist/hushjar-<version>-macos-<arch>.zip
-# containing Hushjar.app. Run on a Mac (or a macOS CI runner). The app is
+# containing Hushjar.app (with huja inside), and
+# dist/huja-<version>-macos-<arch>.zip with huja alone. Run on a Mac (or a macOS CI runner). The app is
 # signed ad hoc, so Gatekeeper asks for confirmation on first launch; real
 # distribution needs a Developer ID signature and notarisation.
 # Pass --no-build to pack an existing target/release build.
@@ -33,3 +34,13 @@ rm -f "$zip"
 # ditto keeps the bundle's metadata, which plain zip may not.
 ditto -c -k --keepParent "$app" "$zip"
 echo "$zip"
+
+cli=dist/huja-$version-macos-$arch
+rm -rf "$cli" "$cli.zip"
+mkdir -p "$cli"
+install -m 0755 target/release/huja "$cli/huja"
+install -m 0644 docs/cli.md "$cli/cli.md"
+codesign --force --sign - "$cli/huja"
+ditto -c -k --keepParent "$cli" "$cli.zip"
+rm -rf "$cli"
+echo "$cli.zip"

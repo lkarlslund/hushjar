@@ -102,7 +102,7 @@ jobs:
           {
             echo "## Hushjar ${tag}"
             echo
-            echo "Rolling release for Linux (tarball, Ubuntu 24.04 and 26.04 packages, Arch Linux package), Windows and macOS on AMD64 and ARM64, built from ${short_sha} at ${built_at}."
+            echo "Rolling release for Linux (tarball, Ubuntu 24.04 and 26.04 packages, Arch Linux package), Windows and macOS on AMD64 and ARM64, built from ${short_sha} at ${built_at}. The huja-… files hold the command line alone, for machines without a desktop."
             echo
             echo "### Changelog"
             echo

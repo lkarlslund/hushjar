@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Builds the Arch Linux package from the working tree's committed state:
-#   dist/hushjar-<version>-1-<arch>.pkg.tar.zst
+# Builds the Arch Linux packages from the working tree's committed state:
+#   dist/hushjar-<version>-1-<arch>.pkg.tar.zst (the app)
+#   dist/huja-<version>-1-<arch>.pkg.tar.zst    (the command line)
 # with <version> as pkgver (hyphens become underscores).
 # It packs HEAD the way GitHub packs a release tag, then runs makepkg on
 # packaging/arch/PKGBUILD. Run on Arch (or in an archlinux container) as a
