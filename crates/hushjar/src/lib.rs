@@ -46,7 +46,8 @@ pub fn run(root: std::path::PathBuf) -> Result<(), Box<dyn std::error::Error>> {
         store = store.with_keyring(keyring);
     }
     // Android, and snapshot runs, keep the daemon to themselves.
-    let shared = cfg!(not(target_os = "android")) && std::env::var_os("HUSHJAR_SNAPSHOT_DIR").is_none();
+    let shared =
+        cfg!(not(target_os = "android")) && std::env::var_os("HUSHJAR_SNAPSHOT_DIR").is_none();
     let socket = shared
         .then(|| {
             let default = hushjar_core::store::default_root().is_some_and(|d| d == root);

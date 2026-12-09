@@ -1190,13 +1190,13 @@ mod tests {
             let _ = events_tx.lock().unwrap().send(event);
         });
         worker.send(Command::SignIn(Box::new(SignInRequest {
-                server: server.clone(),
-                email: email.clone(),
-                password: Zeroizing::new(PASSWORD.into()),
-                second: None,
-                new_device_code: None,
-                device: None,
-            })));
+            server: server.clone(),
+            email: email.clone(),
+            password: Zeroizing::new(PASSWORD.into()),
+            second: None,
+            new_device_code: None,
+            device: None,
+        })));
         wait_for(&events, Duration::from_secs(60), "sign-in", |e| {
             matches!(e, Event::SignedIn { .. }).then_some(())
         });

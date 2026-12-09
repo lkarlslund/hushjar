@@ -37,7 +37,11 @@ pub fn locate() -> Result<(PathBuf, PathBuf), Error> {
 
 /// Opens the account store in `root`.
 pub fn open_store(root: PathBuf) -> std::io::Result<Arc<Store>> {
-    Ok(Arc::new(Store::open(root)?))
+    let mut store = Store::open(root)?;
+    if let Some(keyring) = hushjar_daemon::keyring::system() {
+        store = store.with_keyring(keyring);
+    }
+    Ok(Arc::new(store))
 }
 
 /// `hj daemon`: serves the data folder until a client stops it.

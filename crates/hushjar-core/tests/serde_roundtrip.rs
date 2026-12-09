@@ -27,7 +27,11 @@ where
 }
 
 fn login_item() -> Item {
-    let mut item = Item::new(ItemKind::Login, Some("org-1".into()), Some("folder-1".into()));
+    let mut item = Item::new(
+        ItemKind::Login,
+        Some("org-1".into()),
+        Some("folder-1".into()),
+    );
     item.id = "item-1".into();
     item.collection_ids = vec!["col-1".into()];
     item.name = "Mail".into();

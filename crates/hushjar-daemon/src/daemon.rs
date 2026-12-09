@@ -7,9 +7,9 @@
 //! them into frames.
 
 use std::collections::{HashMap, HashSet};
-use std::sync::{Arc, Mutex};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use hushjar_core::api::TwoFactorProvider;
@@ -546,8 +546,7 @@ impl Dispatcher {
                     if let Some((_, worker)) = self.sign_ins.get(&client) {
                         worker.send_from(Some(client), command);
                     }
-                } else if let Some(entry) = self.accounts.iter().find(|a| a.profile.id == account)
-                {
+                } else if let Some(entry) = self.accounts.iter().find(|a| a.profile.id == account) {
                     entry.worker.send_from(Some(client), command);
                 } else {
                     self.send(
@@ -676,7 +675,11 @@ impl Dispatcher {
             worker_id,
             known,
         };
-        let index = match self.accounts.iter().position(|a| a.profile.id == profile.id) {
+        let index = match self
+            .accounts
+            .iter()
+            .position(|a| a.profile.id == profile.id)
+        {
             Some(index) => {
                 self.accounts[index] = entry;
                 index
@@ -827,7 +830,11 @@ impl Daemon {
 
     /// Waits until a client stops the daemon.
     pub fn wait(&self) {
-        let stopped = self.stopped.lock().unwrap_or_else(|p| p.into_inner()).take();
+        let stopped = self
+            .stopped
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .take();
         if let Some(stopped) = stopped {
             let _ = stopped.recv();
         }
@@ -949,7 +956,12 @@ mod tests {
         ));
         assert!(matches!(replay[1], Event::NeedsSignIn { .. }));
         known.learn(&Event::Locked);
-        assert!(known.replay().iter().all(|e| !matches!(e, Event::Unlocked { .. })));
+        assert!(
+            known
+                .replay()
+                .iter()
+                .all(|e| !matches!(e, Event::Unlocked { .. }))
+        );
     }
 
     fn temp_store() -> (Arc<Store>, std::path::PathBuf) {
@@ -970,13 +982,18 @@ mod tests {
         let daemon = Daemon::start(store);
         let (a, a_rx) = daemon.connect();
         let (_b, b_rx) = daemon.connect();
-        assert!(matches!(a_rx.recv().unwrap(), Message::Welcome { accounts, .. } if accounts.is_empty()));
+        assert!(
+            matches!(a_rx.recv().unwrap(), Message::Welcome { accounts, .. } if accounts.is_empty())
+        );
         assert!(matches!(b_rx.recv().unwrap(), Message::Welcome { .. }));
         // A command for an account that is not there fails for that client only.
         a.command("nobody", Command::Sync);
         assert!(matches!(
             a_rx.recv().unwrap(),
-            Message::Event { event: Event::Failed { .. }, .. }
+            Message::Event {
+                event: Event::Failed { .. },
+                ..
+            }
         ));
         a.send(Request::Shutdown);
         assert!(matches!(a_rx.recv().unwrap(), Message::Closing));

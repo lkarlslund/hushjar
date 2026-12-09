@@ -430,10 +430,9 @@ mod imp {
             .security_descriptor(Some(descriptor))
             .create_duplex::<pipe_mode::Bytes>()
             .map_err(|error| match error.kind() {
-                ErrorKind::PermissionDenied | ErrorKind::AlreadyExists => io::Error::new(
-                    ErrorKind::AddrInUse,
-                    "a Hushjar daemon is already running",
-                ),
+                ErrorKind::PermissionDenied | ErrorKind::AlreadyExists => {
+                    io::Error::new(ErrorKind::AddrInUse, "a Hushjar daemon is already running")
+                }
                 _ => error,
             })?;
         let stop = Arc::new(AtomicBool::new(false));
@@ -532,8 +531,14 @@ mod tests {
         assert!(frames.next::<Request>().unwrap().is_none());
         frames.feed(&one[3..]);
         frames.feed(&two);
-        assert!(matches!(frames.next::<Request>().unwrap(), Some(Request::List)));
-        assert!(matches!(frames.next::<Request>().unwrap(), Some(Request::Shutdown)));
+        assert!(matches!(
+            frames.next::<Request>().unwrap(),
+            Some(Request::List)
+        ));
+        assert!(matches!(
+            frames.next::<Request>().unwrap(),
+            Some(Request::Shutdown)
+        ));
         assert!(frames.next::<Request>().unwrap().is_none());
     }
 
@@ -550,7 +555,8 @@ mod tests {
     fn a_client_talks_to_the_daemon_over_the_socket() {
         let dir = std::env::temp_dir().join(format!("hushjar-transport-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
-        let store = std::sync::Arc::new(hushjar_core::store::Store::open(dir.join("data")).unwrap());
+        let store =
+            std::sync::Arc::new(hushjar_core::store::Store::open(dir.join("data")).unwrap());
         let daemon = Daemon::start(store);
         let socket = dir.join("run").join("daemon.sock");
         let _listener = listen(&daemon, &socket).unwrap();
