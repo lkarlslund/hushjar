@@ -1,0 +1,26 @@
+[package]
+name = "hushjar-cli"
+description = "hj, the command line for Hushjar"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "hj"
+path = "src/main.rs"
+
+[dependencies]
+# Names the editor's private temporary folder.
+getrandom = "0.4"
+hushjar-core.workspace = true
+hushjar-daemon.workspace = true
+# Reads the master password from the terminal without echo.
+rpassword = "7.5.5"
+serde_json = "1.0.154"
+zeroize = "1.9.2"
+
+[lints]
+workspace = true

@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/hushjar", "crates/hushjar-agent", "crates/hushjar-core", "crates/hushjar-daemon"]
+members = ["crates/hushjar", "crates/hushjar-agent", "crates/hushjar-cli", "crates/hushjar-core", "crates/hushjar-daemon"]
 
 [workspace.package]
 version = "0.1.0"
