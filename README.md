@@ -20,7 +20,8 @@ For Linux, Windows and macOS.
 - **All your accounts in one window.** bitwarden.com, bitwarden.eu and
   self-hosted Vaultwarden, side by side.
 - **A built-in SSH agent.** Use the SSH keys in your vault for `ssh` and `git`.
-  Hushjar asks before a key is used and shows which program is asking.
+  Per key: always allow, ask the first time, or ask every time, showing which
+  program is asking.
 - **On the command line too.** The `huja` command reads, adds and edits items
   from a terminal or a script, in the style of `rbw`, with or without the app
   running.
