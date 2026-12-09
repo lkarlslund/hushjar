@@ -19,6 +19,7 @@ use hushjar_core::vault::{Item, ItemKind, Vault};
 use hushjar_core::webauthn::Cancel;
 use serde::{Deserialize, Serialize};
 
+use crate::ssh::{self, Bridge, Prompt, Status as SshStatus};
 use crate::worker::{Command, Event, Origin, Second, Worker};
 
 /// The daemon's number for a connected client.
@@ -47,6 +48,13 @@ pub enum Request {
     /// Asks for one item. Answered with [`Message::Item`] or
     /// [`Message::Denied`].
     Get { account: String, id: String },
+    /// The settings file changed: the SSH agent's switch, default and
+    /// per-key settings are read again.
+    ReloadSettings,
+    /// Every "ask the first time" SSH key asks again.
+    ForgetSshApprovals,
+    /// The user's answer to [`Message::SshPrompt`].
+    AnswerSshPrompt { id: u64, allow: bool },
     /// Stops the daemon. Its accounts go with it, locked.
     Shutdown,
 }
@@ -133,6 +141,17 @@ pub enum Message {
     Item { account: String, item: Box<Item> },
     /// A request this client may not make, or that cannot be answered now.
     Denied { message: String },
+    /// The SSH agent's state, sent to subscribers when it changes.
+    SshStatus(SshStatus),
+    /// A program wants to use an SSH key: ask the user and answer with
+    /// [`Request::AnswerSshPrompt`].
+    SshPrompt {
+        id: u64,
+        text: String,
+        details: String,
+    },
+    /// The prompt was answered (perhaps by another app) or timed out.
+    SshPromptDone { id: u64 },
     /// The daemon is stopping.
     Closing,
 }
@@ -155,6 +174,8 @@ enum Input {
         origin: Origin,
         event: Event,
     },
+    /// The SSH agent needs an approval.
+    Prompt(Prompt),
 }
 
 /// What the daemon remembers about an account, to bring new clients up to
@@ -410,6 +431,11 @@ struct Dispatcher {
     key_cancels: HashMap<ClientId, Cancel>,
     /// When a client last asked for something, for the idle lock.
     last_use: Instant,
+    ssh: ssh::Host,
+    ssh_status: SshStatus,
+    /// SSH approvals waiting for the app's answer.
+    prompts: HashMap<u64, Prompt>,
+    next_prompt: u64,
 }
 
 impl Dispatcher {
@@ -456,6 +482,73 @@ impl Dispatcher {
         self.sign_ins.remove(&client);
         self.subscribers.remove(&client);
         self.key_cancels.remove(&client);
+        // Nobody is left to answer.
+        if self.subscribers.is_empty() {
+            for (_, prompt) in self.prompts.drain() {
+                prompt.answer(false);
+            }
+        }
+    }
+
+    fn tell_subscribers(&mut self, message: impl Fn() -> Message) {
+        let subscribers: Vec<ClientId> = self.subscribers.iter().copied().collect();
+        for subscriber in subscribers {
+            self.send(subscriber, message());
+        }
+    }
+
+    /// Offers the SSH keys of the unlocked vaults and tells the apps when
+    /// the agent's state changed.
+    fn offer_ssh_keys(&mut self) {
+        self.ssh.offer(
+            self.accounts
+                .iter()
+                .filter_map(|a| Some((a.profile.id.as_str(), a.known.vault.as_ref()?))),
+        );
+        let status = self.ssh.status();
+        if status != self.ssh_status {
+            self.ssh_status = status.clone();
+            self.tell_subscribers(|| Message::SshStatus(status.clone()));
+        }
+    }
+
+    /// An SSH key needs an approval: the apps ask the user. Without an app
+    /// there is nobody to ask, and the request is refused.
+    fn prompt(&mut self, prompt: Prompt) {
+        if self.subscribers.is_empty() {
+            prompt.answer(false);
+            return;
+        }
+        let id = self.next_prompt;
+        self.next_prompt += 1;
+        let (text, details) = (prompt.text.clone(), prompt.details.clone());
+        self.prompts.insert(id, prompt);
+        self.tell_subscribers(|| Message::SshPrompt {
+            id,
+            text: text.clone(),
+            details: details.clone(),
+        });
+    }
+
+    fn answer_prompt(&mut self, id: u64, allow: bool) {
+        if let Some(prompt) = self.prompts.remove(&id) {
+            prompt.answer(allow);
+            self.tell_subscribers(|| Message::SshPromptDone { id });
+        }
+    }
+
+    /// Prompts whose time ran out (the agent has refused them by then).
+    fn expire_prompts(&mut self) {
+        let now = Instant::now();
+        let expired: Vec<u64> = self
+            .prompts
+            .iter()
+            .filter(|(_, p)| p.deadline <= now)
+            .map(|(id, _)| *id)
+            .collect();
+        for id in expired {
+            self.answer_prompt(id, false);
+        }
     }
 
     /// Sends a client an account's profile, or the welcome, then the
@@ -580,7 +673,26 @@ impl Dispatcher {
                 for index in 0..self.accounts.len() {
                     self.introduce(client, index);
                 }
+                self.send(client, Message::SshStatus(self.ssh_status.clone()));
+                let waiting: Vec<Message> = self
+                    .prompts
+                    .iter()
+                    .map(|(id, p)| Message::SshPrompt {
+                        id: *id,
+                        text: p.text.clone(),
+                        details: p.details.clone(),
+                    })
+                    .collect();
+                for message in waiting {
+                    self.send(client, message);
+                }
             }
+            Request::ReloadSettings => {
+                self.ssh.reload(&self.store.read_settings());
+                self.offer_ssh_keys();
+            }
+            Request::ForgetSshApprovals => self.ssh.bridge.forget_approvals(),
+            Request::AnswerSshPrompt { id, allow } => self.answer_prompt(id, allow),
             Request::List => {
                 let message = if command_line_allowed(&self.store) {
                     let (items, folders) = self.list();
@@ -631,9 +743,21 @@ impl Dispatcher {
             return;
         };
         self.accounts[index].known.learn(&event);
+        let vault_changed = vault_of(&event).is_some()
+            || matches!(
+                event,
+                Event::Unlocked { .. }
+                    | Event::Synced { .. }
+                    | Event::Locked
+                    | Event::LoggedOutByServer
+                    | Event::Removed
+            );
         let account = self.accounts[index].profile.id.clone();
         if matches!(event, Event::Removed) {
             self.accounts.remove(index);
+        }
+        if vault_changed {
+            self.offer_ssh_keys();
         }
         let origin = origin.filter(|c| self.clients.contains_key(c));
         let mut everyone: Vec<ClientId> = self.subscribers.iter().copied().collect();
@@ -728,10 +852,11 @@ impl Dispatcher {
 
     fn run(mut self, inputs: Receiver<Input>) {
         loop {
-            let input = match inputs.recv_timeout(Duration::from_secs(5)) {
+            let input = match inputs.recv_timeout(Duration::from_secs(1)) {
                 Ok(input) => input,
                 Err(RecvTimeoutError::Timeout) => {
                     self.lock_when_idle();
+                    self.expire_prompts();
                     continue;
                 }
                 Err(RecvTimeoutError::Disconnected) => break,
@@ -755,7 +880,11 @@ impl Dispatcher {
                     origin,
                     event,
                 } => self.worker_event(worker, origin, event),
+                Input::Prompt(prompt) => self.prompt(prompt),
             }
+        }
+        for (_, prompt) in self.prompts.drain() {
+            prompt.answer(false);
         }
         for outbox in self.clients.values() {
             let _ = outbox.send(Message::Closing);
@@ -775,9 +904,24 @@ pub struct Daemon {
 }
 
 impl Daemon {
-    /// Starts a worker for every account in `store` and the dispatcher.
+    /// Starts a worker for every account in `store`, the dispatcher and,
+    /// when the settings allow, the SSH agent.
     pub fn start(store: Arc<Store>) -> Daemon {
+        Self::start_with(store, true)
+    }
+
+    /// Like [`Daemon::start`]; `ssh_agent` false never starts the SSH
+    /// agent (tests, snapshots).
+    pub fn start_with(store: Arc<Store>, ssh_agent: bool) -> Daemon {
         let (input, inputs) = channel();
+        let prompts = std::sync::Mutex::new(input.clone());
+        let bridge = Arc::new(Bridge::new(move |prompt| {
+            let input = prompts.lock().unwrap_or_else(|p| p.into_inner());
+            let _ = input.send(Input::Prompt(prompt));
+        }));
+        let mut ssh = ssh::Host::new(bridge, ssh_agent);
+        ssh.reload(&store.read_settings());
+        let ssh_status = ssh.status();
         let mut dispatcher = Dispatcher {
             store: store.clone(),
             input: input.clone(),
@@ -788,6 +932,10 @@ impl Daemon {
             subscribers: HashSet::new(),
             key_cancels: HashMap::new(),
             last_use: Instant::now(),
+            ssh,
+            ssh_status,
+            prompts: HashMap::new(),
+            next_prompt: 1,
         };
         for profile in store.profiles() {
             let (worker_id, worker) = dispatcher.spawn_worker(Some(profile.clone()));
@@ -923,6 +1071,44 @@ mod tests {
     }
 
     #[test]
+    fn ssh_prompts_go_to_the_app_and_fail_without_one() {
+        let (store, dir) = temp_store();
+        let daemon = Daemon::start_with(store, false);
+        let (cli, cli_rx) = daemon.connect();
+        assert!(matches!(cli_rx.recv().unwrap(), Message::Welcome { .. }));
+        // Only hj is connected: nobody can answer, so the request fails.
+        let (prompt, answer) = Prompt::new("ssh wants a key");
+        daemon.input.send(Input::Prompt(prompt)).unwrap();
+        assert!(!answer.recv().unwrap());
+
+        let (app, app_rx) = daemon.connect();
+        app.send(Request::Subscribe);
+        let (prompt, answer) = Prompt::new("ssh wants a key");
+        daemon.input.send(Input::Prompt(prompt)).unwrap();
+        let id = loop {
+            match app_rx.recv().unwrap() {
+                Message::SshPrompt { id, text, .. } => {
+                    assert_eq!(text, "ssh wants a key");
+                    break id;
+                }
+                _ => continue,
+            }
+        };
+        app.send(Request::AnswerSshPrompt { id, allow: true });
+        assert!(answer.recv().unwrap());
+        assert!(matches!(app_rx.recv().unwrap(), Message::SshPromptDone { id: done } if done == id));
+
+        // An app that goes away leaves its open prompts refused.
+        let (prompt, answer) = Prompt::new("again");
+        daemon.input.send(Input::Prompt(prompt)).unwrap();
+        while !matches!(app_rx.recv().unwrap(), Message::SshPrompt { .. }) {}
+        drop(app);
+        assert!(!answer.recv().unwrap());
+        drop(cli);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
     fn idle_limit_follows_the_lock_after_setting() {
         let (store, dir) = temp_store();
         assert_eq!(idle_limit(&store), Some(Duration::from_secs(15 * 60)));
@@ -979,7 +1165,7 @@ mod tests {
     #[test]
     fn welcomes_clients_and_stops_on_request() {
         let (store, dir) = temp_store();
-        let daemon = Daemon::start(store);
+        let daemon = Daemon::start_with(store, false);
         let (a, a_rx) = daemon.connect();
         let (_b, b_rx) = daemon.connect();
         assert!(

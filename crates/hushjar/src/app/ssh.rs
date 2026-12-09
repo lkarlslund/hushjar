@@ -1,17 +1,21 @@
-//! The SSH agent's keys, per-key settings and approval prompts.
+//! The SSH agent's per-key settings and approval prompts. The agent runs
+//! in the daemon; the app shows its state and asks the user.
 
 use super::*;
 
-pub(super) fn configured_agent(
-    enabled: bool,
-    bridge: &Arc<Bridge>,
-) -> Result<hushjar_agent::Agent, String> {
-    if !enabled {
-        return Err("disabled in Settings".into());
+/// A program waiting for the user to allow the use of an SSH key.
+pub(super) struct Prompt {
+    id: u64,
+    pub text: String,
+    pub details: String,
+    pub deadline: Instant,
+    client: Client,
+}
+
+impl Prompt {
+    pub fn answer(&self, allow: bool) {
+        self.client.send(Request::AnswerSshPrompt { id: self.id, allow });
     }
-    let path = hushjar_agent::default_socket_path()
-        .ok_or("no SSH agent socket is available on this system")?;
-    hushjar_agent::Agent::start(&path, bridge.clone(), bridge.clone()).map_err(|e| e.to_string())
 }
 
 pub(super) fn ssh_key_id(account: &AccountState, item: &str) -> String {
@@ -19,19 +23,7 @@ pub(super) fn ssh_key_id(account: &AccountState, item: &str) -> String {
 }
 
 pub(super) fn load_ssh_settings(store: &Store) -> HashMap<String, (bool, AskMode)> {
-    let settings = store.read_settings();
-    let mut out = HashMap::new();
-    if let Some(keys) = settings.get("ssh_keys").and_then(|v| v.as_object()) {
-        for (id, value) in keys {
-            let enabled = value
-                .get("enabled")
-                .and_then(|v| v.as_bool())
-                .unwrap_or(true);
-            let mode = AskMode::parse(value.get("ask").and_then(|v| v.as_str()).unwrap_or("first"));
-            out.insert(id.clone(), (enabled, mode));
-        }
-    }
-    out
+    hushjar_daemon::ssh::key_settings(&store.read_settings())
 }
 
 pub(super) fn save_ssh_settings(st: &Shared) {
@@ -52,45 +44,22 @@ pub(super) fn save_ssh_settings(st: &Shared) {
         .collect();
     settings["ssh_keys"] = serde_json::Value::Object(keys);
     let _ = state.store.write_settings(&settings);
+    state.client.send(Request::ReloadSettings);
 }
 
-/// Offers the SSH keys of unlocked accounts that are switched on.
-pub(super) fn update_agent_keys(win: &AppWindow, st: &Shared) {
-    let state = st.borrow();
-    let mut keys = Vec::new();
-    let mut modes = HashMap::new();
-    if state.agent.is_err() {
-        state.bridge.set_keys(keys, modes);
-        win.set_agent_keys(0);
-        return;
+/// The daemon's agent changed: running or not, and how many keys it offers.
+pub(super) fn ssh_status(win: &AppWindow, st: &Shared, status: SshStatus) {
+    {
+        let mut state = st.borrow_mut();
+        state.agent = status.socket;
+        state.agent_keys = status.keys;
     }
-    for account in &state.accounts {
-        let Some(vault) = &account.vault else {
-            continue;
-        };
-        for item in vault.items.iter().filter(|i| {
-            i.kind == core::ItemKind::SshKey && !i.deleted && !i.ssh_key.private_key.is_empty()
-        }) {
-            let id = ssh_key_id(account, &item.id);
-            let (enabled, mode) = state
-                .ssh_settings
-                .get(&id)
-                .copied()
-                .unwrap_or((true, state.prefs.ssh_default));
-            if enabled {
-                keys.push(hushjar_agent::AgentKey {
-                    id: id.clone(),
-                    name: item.name.clone(),
-                    private_key_openssh: hushjar_agent::Zeroizing::new(
-                        item.ssh_key.private_key.clone(),
-                    ),
-                });
-                modes.insert(id, mode);
-            }
-        }
+    win.set_agent_running(st.borrow().agent.is_ok());
+    win.set_agent_keys(status.keys as i32);
+    render_ssh_settings(win, st);
+    if st.borrow().shown == Shown::Settings {
+        render(win, st);
     }
-    state.bridge.set_keys(keys, modes);
-    win.set_agent_keys(state.bridge.key_count() as i32);
 }
 
 pub(super) fn render_ssh_settings(win: &AppWindow, st: &Shared) {
@@ -107,7 +76,7 @@ pub(super) fn render_ssh_settings(win: &AppWindow, st: &Shared) {
         .and_then(|id| state.ssh_settings.get(&id).copied())
         .unwrap_or((true, state.prefs.ssh_default));
     win.set_ssh_enabled(enabled);
-    win.set_ssh_mode(if mode == AskMode::EveryTime { 1 } else { 0 });
+    win.set_ssh_mode(mode.index());
 }
 
 pub(super) fn change_ssh_setting(
@@ -126,18 +95,27 @@ pub(super) fn change_ssh_setting(
         change(setting);
     }
     save_ssh_settings(st);
-    update_agent_keys(win, st);
     render_ssh_settings(win, st);
 }
 
-pub(super) fn show_prompt(win: &AppWindow, st: &Shared, prompt: Prompt) {
-    if st.borrow().agent.is_err() {
-        prompt.answer(false);
-        return;
-    }
-    st.borrow_mut().prompts.push_back(prompt);
+/// The daemon asks whether a program may use an SSH key.
+pub(super) fn show_prompt(win: &AppWindow, st: &Shared, id: u64, text: String, details: String) {
+    let client = st.borrow().client.clone();
+    st.borrow_mut().prompts.push_back(Prompt {
+        id,
+        text,
+        details,
+        deadline: Instant::now() + PROMPT_TIMEOUT,
+        client,
+    });
     render_prompt(win, st);
     crate::platform::request_attention(win);
+}
+
+/// The prompt was answered elsewhere or timed out.
+pub(super) fn prompt_done(win: &AppWindow, st: &Shared, id: u64) {
+    st.borrow_mut().prompts.retain(|p| p.id != id);
+    render_prompt(win, st);
 }
 
 pub(super) fn render_prompt(win: &AppWindow, st: &Shared) {

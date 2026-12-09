@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 
-use crate::sshagent::AskMode;
+use hushjar_daemon::ssh::AskMode;
 
 /// "Lock after" choices, in the order the settings pane lists them.
 pub const LOCK_AFTER: [(&str, Option<u64>); 7] = [

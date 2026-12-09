@@ -8,6 +8,7 @@ pub mod daemon;
 pub mod exchange;
 pub mod keyring;
 pub mod pacing;
+pub mod ssh;
 pub mod transport;
 pub mod worker;
 

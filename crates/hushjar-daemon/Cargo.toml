@@ -9,6 +9,7 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
+hushjar-agent = { version = "0.1.0", path = "../hushjar-agent" }
 hushjar-core.workspace = true
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"

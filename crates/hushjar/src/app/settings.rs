@@ -41,7 +41,7 @@ pub(super) fn render_settings(win: &AppWindow, st: &Shared) {
     data.set_lock_on_sleep(p.lock_on_sleep);
     data.set_lock_action(i32::from(p.lock_action == LockAction::LogOut));
     data.set_clear_after(p.clear_after as i32);
-    data.set_ssh_default(i32::from(p.ssh_default == AskMode::EveryTime));
+    data.set_ssh_default(p.ssh_default.index());
     data.set_ssh_agent_enabled(p.ssh_agent_enabled);
     data.set_agent_running(state.agent.is_ok());
     data.set_tray(p.tray);
@@ -55,11 +55,11 @@ pub(super) fn render_settings(win: &AppWindow, st: &Shared) {
     data.set_system_auth_note(state.desktop.system_auth_note().into());
     data.set_agent_status(
         match &state.agent {
-            Ok(agent) => format!(
+            Ok(path) => format!(
                 "Listening on {} and offering {} {}.",
-                agent.socket_path().display(),
-                state.bridge.key_count(),
-                if state.bridge.key_count() == 1 {
+                path,
+                state.agent_keys,
+                if state.agent_keys == 1 {
                     "key"
                 } else {
                     "keys"
@@ -72,7 +72,7 @@ pub(super) fn render_settings(win: &AppWindow, st: &Shared) {
     data.set_policy_note(policy_note(&state).into());
     data.set_version(hushjar_core::VERSION.into());
     data.set_platform(platform().into());
-    data.set_data_folder(crate::sshagent::home_relative(state.store.root()).into());
+    data.set_data_folder(hushjar_daemon::ssh::home_relative(state.store.root()).into());
     data.set_release_url(release_url(hushjar_core::VERSION).into());
     let accounts: Vec<AccountSecurity> = state
         .accounts
@@ -111,8 +111,6 @@ fn settings_changed(win: &AppWindow, st: &Shared) {
             for prompt in state.prompts.drain(..) {
                 prompt.answer(false);
             }
-            state.agent = ssh::configured_agent(state.prefs.ssh_agent_enabled, &state.bridge);
-            win.set_agent_running(state.agent.is_ok());
         }
         let p = &mut state.prefs;
         p.theme = match data.get_theme() {
@@ -129,11 +127,7 @@ fn settings_changed(win: &AppWindow, st: &Shared) {
             LockAction::Lock
         };
         p.clear_after = (data.get_clear_after().max(0) as usize).min(prefs::CLEAR_AFTER.len() - 1);
-        p.ssh_default = if data.get_ssh_default() == 1 {
-            AskMode::EveryTime
-        } else {
-            AskMode::FirstTime
-        };
+        p.ssh_default = AskMode::from_index(data.get_ssh_default());
         p.tray = data.get_tray();
         p.close_to_tray = p.tray && data.get_close_to_tray();
         p.start_in_tray = p.tray && data.get_start_in_tray();
@@ -148,7 +142,8 @@ fn settings_changed(win: &AppWindow, st: &Shared) {
         toast(win, st, &message);
     }
     apply_prefs(win, st);
-    update_agent_keys(win, st);
+    // The daemon reads the SSH agent's settings from the file.
+    st.borrow().client.send(Request::ReloadSettings);
     render_prompt(win, st);
     render_settings(win, st);
     if !st.borrow().prefs.website_icons {
@@ -205,9 +200,7 @@ pub(super) fn wire_settings(w: &AppWindow, state: &Shared) {
             let state = st.borrow();
             state
                 .agent
-                .as_ref()
-                .map(|a| a.socket_path().display().to_string())
-                .map_err(|e| e.clone())
+                .clone()
         };
         match path {
             Ok(path) => copy_plain(&win, st, &format!("export SSH_AUTH_SOCK={path}")),
@@ -222,7 +215,7 @@ pub(super) fn wire_settings(w: &AppWindow, state: &Shared) {
         super::copy_plain(&win, st, &info);
     });
     on!(on_forget_approvals, |win, st| {
-        st.borrow().bridge.forget_approvals();
+        st.borrow().client.send(Request::ForgetSshApprovals);
         toast(&win, st, "Every key asks again before its next use");
     });
     on!(on_set_pin, |win, st, index: i32, pin: SharedString| {

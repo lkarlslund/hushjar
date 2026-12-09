@@ -395,10 +395,10 @@ export component SettingsPane inherits Rectangle {
                 Hint { text: SettingsData.agent-status; }
                 Row {
                     label: "Ask before a key is used";
-                    hint: "For keys without their own setting. \"First time\" asks once until the account locks.";
+                    tip: "For keys without their own setting. \"First time\" asks once until the account locks. Without Hushjar's window, a key that needs asking can't be used.";
                     Segmented {
-                        width: 220px;
-                        options: ["First time", "Every time"];
+                        width: 300px;
+                        options: ["Never", "First time", "Every time"];
                         current: SettingsData.ssh-default;
                         picked(index) => {
                             SettingsData.ssh-default = index;

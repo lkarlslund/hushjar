@@ -544,10 +544,7 @@ pub(super) fn wire(w: &AppWindow, state: &Shared) {
         let (path, count) = {
             let state = st.borrow();
             match &state.agent {
-                Ok(agent) => (
-                    Ok(agent.socket_path().display().to_string()),
-                    state.bridge.key_count(),
-                ),
+                Ok(path) => (Ok(path.clone()), state.agent_keys),
                 Err(e) => (Err(e.clone()), 0),
             }
         };
@@ -575,13 +572,7 @@ pub(super) fn wire(w: &AppWindow, state: &Shared) {
         change_ssh_setting(&win, st, |setting| setting.0 = on);
     });
     on!(on_ssh_mode_picked, |win, st, index: i32| {
-        change_ssh_setting(&win, st, |setting| {
-            setting.1 = if index == 1 {
-                AskMode::EveryTime
-            } else {
-                AskMode::FirstTime
-            }
-        });
+        change_ssh_setting(&win, st, |setting| setting.1 = AskMode::from_index(index));
     });
     on!(on_open_generator, |win, st| {
         show_generator(&win, st);

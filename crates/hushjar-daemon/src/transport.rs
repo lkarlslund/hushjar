@@ -557,7 +557,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         let store =
             std::sync::Arc::new(hushjar_core::store::Store::open(dir.join("data")).unwrap());
-        let daemon = Daemon::start(store);
+        let daemon = Daemon::start_with(store, false);
         let socket = dir.join("run").join("daemon.sock");
         let _listener = listen(&daemon, &socket).unwrap();
         // A second daemon on the same socket is refused.

@@ -636,8 +636,8 @@ export component DetailsPane inherits Rectangle {
                             }
                             Rectangle { horizontal-stretch: 1; }
                             if root.ssh-enabled: Segmented {
-                                width: 280px;
-                                options: ["Ask the first time", "Ask every time"];
+                                width: 380px;
+                                options: ["Always allow", "Ask the first time", "Ask every time"];
                                 current: root.ssh-mode;
                                 picked(index) => { root.ssh-mode-picked(index); }
                             }

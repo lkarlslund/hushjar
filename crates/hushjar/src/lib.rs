@@ -19,7 +19,6 @@ mod platform;
 mod prefs;
 #[cfg(feature = "snapshot")]
 mod snapshot;
-mod sshagent;
 mod tree;
 mod worker;
 
@@ -58,7 +57,9 @@ pub fn run(root: std::path::PathBuf) -> Result<(), Box<dyn std::error::Error>> {
     let (client, messages) = match socket.as_deref().map(transport::connect) {
         Some(Ok(connection)) => connection,
         _ => {
-            let daemon = Daemon::start(std::sync::Arc::new(store.clone()));
+            // Snapshot runs leave the SSH agent alone.
+            let ssh_agent = std::env::var_os("HUSHJAR_SNAPSHOT_DIR").is_none();
+            let daemon = Daemon::start_with(std::sync::Arc::new(store.clone()), ssh_agent);
             let listener = socket.as_deref().and_then(|path| {
                 transport::listen(&daemon, path)
                     .map_err(|e| eprintln!("hushjar: no socket for hj: {e}"))

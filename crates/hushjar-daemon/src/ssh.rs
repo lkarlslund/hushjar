@@ -1,36 +1,57 @@
-//! Connects the SSH agent to the app: which keys are offered, and approval
-//! prompts with the "ask the first time" or "ask every time" setting.
+//! Connects the SSH agent to the daemon: which keys are offered, and
+//! approvals by each key's setting: always allow, ask the first time, or
+//! ask every time. Prompts go to the app; without one they are refused.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, MutexGuard, mpsc};
 use std::time::{Duration, Instant};
 
 use hushjar_agent::{AgentKey, Approver, KeySource, SignPurpose, SignRequest};
+use hushjar_core::vault::{ItemKind, Vault};
 
 /// How long a prompt waits for an answer before the request is refused.
 pub const PROMPT_TIMEOUT: Duration = Duration::from_secs(60);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AskMode {
+    /// Never ask: any program of the user may use the key while its
+    /// account is unlocked.
+    Always,
     /// Ask once; after that the key may be used until its account locks.
     FirstTime,
     EveryTime,
 }
 
 impl AskMode {
+    /// In the order the app's pickers show them.
+    pub const ALL: [AskMode; 3] = [AskMode::Always, AskMode::FirstTime, AskMode::EveryTime];
+
     pub fn as_str(self) -> &'static str {
         match self {
+            AskMode::Always => "always",
             AskMode::FirstTime => "first",
             AskMode::EveryTime => "every",
         }
     }
 
     pub fn parse(text: &str) -> Self {
-        if text == "every" {
-            AskMode::EveryTime
-        } else {
-            AskMode::FirstTime
+        match text {
+            "always" => AskMode::Always,
+            "every" => AskMode::EveryTime,
+            _ => AskMode::FirstTime,
         }
+    }
+
+    /// The position in the app's pickers.
+    pub fn index(self) -> i32 {
+        Self::ALL.iter().position(|m| *m == self).unwrap_or(1) as i32
+    }
+
+    pub fn from_index(index: i32) -> Self {
+        usize::try_from(index)
+            .ok()
+            .and_then(|i| Self::ALL.get(i).copied())
+            .unwrap_or(AskMode::FirstTime)
     }
 }
 
@@ -52,6 +73,19 @@ pub struct Prompt {
 }
 
 impl Prompt {
+    /// A prompt and where its answer arrives, for tests.
+    #[cfg(test)]
+    pub(crate) fn new(text: &str) -> (Prompt, mpsc::Receiver<bool>) {
+        let (respond, answer) = mpsc::channel();
+        let prompt = Prompt {
+            text: text.into(),
+            details: String::new(),
+            deadline: Instant::now() + PROMPT_TIMEOUT,
+            respond,
+        };
+        (prompt, answer)
+    }
+
     pub fn answer(&self, allow: bool) {
         let _ = self.respond.send(allow);
     }
@@ -116,7 +150,9 @@ impl Approver for Bridge {
         let mode = {
             let offer = lock(&self.offer);
             let mode = offer.modes.get(&id).copied().unwrap_or(AskMode::FirstTime);
-            if mode == AskMode::FirstTime && offer.approved.contains(&id) {
+            if mode == AskMode::Always
+                || mode == AskMode::FirstTime && offer.approved.contains(&id)
+            {
                 return true;
             }
             mode
@@ -137,6 +173,136 @@ impl Approver for Bridge {
         }
         allowed
     }
+}
+
+/// Each key's setting ("account/item" ID): offered or not, and when to ask.
+pub fn key_settings(settings: &serde_json::Value) -> HashMap<String, (bool, AskMode)> {
+    let mut out = HashMap::new();
+    if let Some(keys) = settings.get("ssh_keys").and_then(|v| v.as_object()) {
+        for (id, value) in keys {
+            let enabled = value
+                .get("enabled")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(true);
+            let mode = AskMode::parse(value.get("ask").and_then(|v| v.as_str()).unwrap_or("first"));
+            out.insert(id.clone(), (enabled, mode));
+        }
+    }
+    out
+}
+
+/// The ID of an SSH key in the settings and the agent.
+pub fn key_id(account: &str, item: &str) -> String {
+    format!("{account}/{item}")
+}
+
+/// What the app shows about the agent.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Status {
+    /// The socket (or pipe) it listens on, or why it does not run.
+    pub socket: Result<String, String>,
+    /// How many keys it offers.
+    pub keys: usize,
+}
+
+/// The daemon's SSH agent: the listener, the keys on offer and their
+/// settings, read from the settings file.
+pub(crate) struct Host {
+    pub bridge: Arc<Bridge>,
+    agent: Result<hushjar_agent::Agent, String>,
+    /// Whether this daemon may run an agent at all (not in tests).
+    allowed: bool,
+    enabled: Option<bool>,
+    default_mode: AskMode,
+    keys: HashMap<String, (bool, AskMode)>,
+}
+
+impl Host {
+    pub fn new(bridge: Arc<Bridge>, allowed: bool) -> Self {
+        Self {
+            bridge,
+            agent: Err("disabled in Settings".into()),
+            allowed,
+            enabled: None,
+            default_mode: AskMode::FirstTime,
+            keys: HashMap::new(),
+        }
+    }
+
+    /// Reads the settings again, starting or stopping the agent when it was
+    /// switched on or off.
+    pub fn reload(&mut self, settings: &serde_json::Value) {
+        let prefs = settings.get("prefs");
+        let enabled = self.allowed
+            && prefs
+                .and_then(|p| p.get("ssh_agent_enabled"))
+                .and_then(|v| v.as_bool())
+                .unwrap_or(true);
+        self.default_mode = AskMode::parse(
+            prefs
+                .and_then(|p| p.get("ssh_default"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("first"),
+        );
+        self.keys = key_settings(settings);
+        if self.enabled != Some(enabled) {
+            self.enabled = Some(enabled);
+            // Stop the old listener before a new one takes the socket.
+            self.agent = Err(String::new());
+            self.agent = if enabled {
+                start_agent(&self.bridge)
+            } else {
+                Err("disabled in Settings".into())
+            };
+        }
+    }
+
+    /// Offers the SSH keys of the unlocked vaults that are switched on.
+    pub fn offer<'a>(&self, vaults: impl Iterator<Item = (&'a str, &'a Vault)>) {
+        let mut keys = Vec::new();
+        let mut modes = HashMap::new();
+        if self.agent.is_ok() {
+            for (account, vault) in vaults {
+                for item in vault.items.iter().filter(|i| {
+                    i.kind == ItemKind::SshKey && !i.deleted && !i.ssh_key.private_key.is_empty()
+                }) {
+                    let id = key_id(account, &item.id);
+                    let (enabled, mode) = self
+                        .keys
+                        .get(&id)
+                        .copied()
+                        .unwrap_or((true, self.default_mode));
+                    if enabled {
+                        keys.push(AgentKey {
+                            id: id.clone(),
+                            name: item.name.clone(),
+                            private_key_openssh: hushjar_agent::Zeroizing::new(
+                                item.ssh_key.private_key.clone(),
+                            ),
+                        });
+                        modes.insert(id, mode);
+                    }
+                }
+            }
+        }
+        self.bridge.set_keys(keys, modes);
+    }
+
+    pub fn status(&self) -> Status {
+        Status {
+            socket: match &self.agent {
+                Ok(agent) => Ok(agent.socket_path().display().to_string()),
+                Err(e) => Err(e.clone()),
+            },
+            keys: self.bridge.key_count(),
+        }
+    }
+}
+
+fn start_agent(bridge: &Arc<Bridge>) -> Result<hushjar_agent::Agent, String> {
+    let path = hushjar_agent::default_socket_path()
+        .ok_or("no SSH agent socket is available on this system")?;
+    hushjar_agent::Agent::start(&path, bridge.clone(), bridge.clone()).map_err(|e| e.to_string())
 }
 
 /// "ssh (pid 4242) wants to use “Deploy key” to log in as git on SHA256:…".
@@ -350,6 +516,25 @@ mod tests {
         );
         assert!(b.approve(&request("a")));
         assert_eq!(*shown.lock().unwrap(), 2);
+    }
+
+    #[test]
+    fn always_never_asks() {
+        let (b, shown) = bridge(false);
+        b.set_keys(vec![key("a")], HashMap::from([("a".into(), AskMode::Always)]));
+        assert!(b.approve(&request("a")));
+        assert!(b.approve(&request("a")));
+        assert_eq!(*shown.lock().unwrap(), 0);
+    }
+
+    #[test]
+    fn modes_keep_their_names_and_places() {
+        for mode in AskMode::ALL {
+            assert_eq!(AskMode::parse(mode.as_str()), mode);
+            assert_eq!(AskMode::from_index(mode.index()), mode);
+        }
+        assert_eq!(AskMode::parse("unknown"), AskMode::FirstTime);
+        assert_eq!(AskMode::from_index(7), AskMode::FirstTime);
     }
 
     #[test]

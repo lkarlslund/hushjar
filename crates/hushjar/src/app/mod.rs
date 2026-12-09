@@ -20,7 +20,7 @@ use zeroize::Zeroizing;
 use crate::clipboard::Clipboard;
 use crate::model::{self, Account, Field, FieldPath, Item, ItemType};
 use crate::prefs::{LockAction, Prefs};
-use crate::sshagent::{AskMode, Bridge, Prompt};
+use hushjar_daemon::ssh::{AskMode, PROMPT_TIMEOUT, Status as SshStatus};
 use crate::tree::{self, GroupBy, Row};
 use crate::worker::{Command, Event, Worker};
 use hushjar_daemon::daemon::{Client, Message, Request};
@@ -193,9 +193,10 @@ pub struct State {
     clipboard: Rc<RefCell<Clipboard>>,
     last_activity: Instant,
     next_id: usize,
-    bridge: Arc<Bridge>,
-    agent: Result<hushjar_agent::Agent, String>,
-    prompts: VecDeque<Prompt>,
+    /// The daemon's SSH agent: its socket, or why it does not run.
+    agent: Result<String, String>,
+    agent_keys: usize,
+    prompts: VecDeque<ssh::Prompt>,
     /// Per SSH key ("account/item"): offered to the agent, and when to ask.
     ssh_settings: HashMap<String, (bool, AskMode)>,
     /// User keys kept for unlocking with system authentication.
@@ -431,19 +432,7 @@ impl App {
             .into_iter()
             .map(|profile| new_account(&client, profile))
             .collect();
-        let bridge = Arc::new(Bridge::new(|prompt| {
-            let _ = slint::invoke_from_event_loop(move || {
-                CONTEXT.with(|c| {
-                    if let Some((weak, st)) = &*c.borrow()
-                        && let Some(win) = weak.upgrade()
-                    {
-                        show_prompt(&win, st, prompt);
-                    }
-                });
-            });
-        }));
         let prefs = Prefs::from_settings(&store.read_settings());
-        let agent = ssh::configured_agent(prefs.ssh_agent_enabled, &bridge);
         let ssh_settings = load_ssh_settings(&store);
         let system_auth = sysunlock::load_enabled(&store);
         for a in &mut accounts {
@@ -470,8 +459,9 @@ impl App {
             clipboard: Rc::new(RefCell::new(Clipboard::new(&window))),
             last_activity: Instant::now(),
             next_id: 1,
-            bridge,
-            agent,
+            // The daemon tells soon after subscribing.
+            agent: Err("starting".into()),
+            agent_keys: 0,
             prompts: VecDeque::new(),
             ssh_settings,
             key_holder: sysunlock::new_holder(),
@@ -527,8 +517,6 @@ impl App {
             None => show_sign_in(&app.window, &state),
         }
         update_sync_text(&app.window, &state);
-        app.window.set_agent_running(state.borrow().agent.is_ok());
-        update_agent_keys(&app.window, &state);
 
         // Once a second: verification codes, the sync label and the idle lock.
         let ticker = Timer::default();
@@ -731,6 +719,9 @@ fn add_blank_website(item: &mut Item) {
 
 fn handle_message(win: &AppWindow, st: &Shared, message: Message) {
     match message {
+        Message::SshStatus(status) => ssh_status(win, st, status),
+        Message::SshPrompt { id, text, details } => show_prompt(win, st, id, text, details),
+        Message::SshPromptDone { id } => prompt_done(win, st, id),
         Message::Show => {
             integration::set_window_visible(win, st, true);
         }
@@ -763,7 +754,6 @@ fn handle_event(win: &AppWindow, st: &Shared, id: &str, event: Event) {
     } else {
         handle_account_event(win, st, id, event);
     }
-    update_agent_keys(win, st);
     render_login_request(win, st);
     update_tray_status(st);
 }
