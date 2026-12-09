@@ -68,7 +68,7 @@ const CONFIRMED: i64 = 2;
 const CARD: u8 = 3;
 
 /// Which generator the organisation forces.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum GeneratorType {
     Password,
     Passphrase,
@@ -77,7 +77,7 @@ pub enum GeneratorType {
 /// Password generator minimums (policy 2). Every value is a floor: the
 /// generator may go above a minimum or switch on more character sets, never
 /// below or off.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct GeneratorPolicy {
     /// Only this generator may be used; `None` leaves the choice open.
     pub forced_type: Option<GeneratorType>,
@@ -97,7 +97,7 @@ pub struct GeneratorPolicy {
 }
 
 /// What happens when the vault times out.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum TimeoutAction {
     Lock,
     LogOut,
@@ -105,7 +105,7 @@ pub enum TimeoutAction {
 
 /// Limits on the vault timeout (policy 9). The user's own setting must meet
 /// every limit that is set.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct VaultTimeoutPolicy {
     /// Lock straight away (Bitwarden's "immediately").
     pub immediately: bool,
@@ -121,7 +121,7 @@ pub struct VaultTimeoutPolicy {
 
 /// Master password requirements (policy 1), checked when the password is
 /// set or, with `enforce_on_login`, at sign-in.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct MasterPasswordPolicy {
     /// zxcvbn score, 0 to 4.
     pub min_complexity: u32,
@@ -135,7 +135,7 @@ pub struct MasterPasswordPolicy {
 
 /// An item type that may not be created or shown (policy 15), except for
 /// items owned by the listed organisations, whose policies allow it.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct RestrictedItemType {
     /// The item type number (1 login, 2 note, 3 card, 4 identity, 5 SSH key).
     pub item_type: u8,
@@ -144,7 +144,7 @@ pub struct RestrictedItemType {
 
 /// The policies that apply to the signed-in user, combined over all of the
 /// user's organisations.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Policies {
     pub generator: Option<GeneratorPolicy>,
     pub vault_timeout: Option<VaultTimeoutPolicy>,

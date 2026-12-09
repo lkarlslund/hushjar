@@ -13,7 +13,7 @@ use super::{ApiError, CLIENT_VERSION, Client, Device, SMALL_LIMIT, field, field_
 const AUTHENTICATE_AND_UNLOCK: u8 = 0;
 
 /// A login request as the server reports it.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct AuthRequest {
     pub id: String,
     /// The requesting device's RSA public key, SubjectPublicKeyInfo DER in

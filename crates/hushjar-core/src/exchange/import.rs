@@ -41,7 +41,7 @@ use crate::vault::{
 /// The most items one import request may carry, as in Bitwarden's server.
 pub const MAX_ITEMS: usize = 7000;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Format {
     /// Bitwarden JSON: unencrypted, account-locked or password-protected.
     BitwardenJson,
@@ -84,7 +84,7 @@ impl Format {
 }
 
 /// One item to create, with what the editing model cannot hold.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct ImportItem {
     pub item: Item,
     /// Index into [`ParsedImport::folders`].
@@ -93,7 +93,7 @@ pub struct ImportItem {
     pub passkeys: Vec<Value>,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct ParsedImport {
     pub format: Format,
     pub items: Vec<ImportItem>,
@@ -1099,7 +1099,7 @@ fn onepassword_csv(rows: &[Row], out: &mut ParsedImport) {
 // -------------------------------------------------------------- upload
 
 /// What an import did.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ImportSummary {
     pub items: usize,
     pub skipped: usize,

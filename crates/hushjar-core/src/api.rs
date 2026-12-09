@@ -85,7 +85,7 @@ impl TwoFactorProvider {
 
 /// What the server asked for when two-step login is required: the methods
 /// the account has set up and any details each one needs to continue.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct TwoFactorChallenge {
     /// The account's methods, ordered by provider number.
     pub providers: Vec<TwoFactorProvider>,
