@@ -38,6 +38,9 @@ with or without the Hushjar app."""
 section = "utils"
 priority = "optional"
 depends = "$auto"
+# Before r0116 the hushjar package carried /usr/bin/huja itself.
+breaks = "hushjar (<< 116)"
+replaces = "hushjar (<< 116)"
 assets = [
     ["target/release/huja", "usr/bin/", "755"],
     ["../../docs/cli.md", "usr/share/doc/huja/", "644"],
