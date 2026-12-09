@@ -13,8 +13,6 @@ name = "huja"
 path = "src/main.rs"
 
 [dependencies]
-# Names the editor's private temporary folder.
-getrandom = "0.4"
 hushjar-core.workspace = true
 hushjar-daemon.workspace = true
 # Reads the master password from the terminal without echo.

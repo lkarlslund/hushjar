@@ -5,7 +5,6 @@
 mod args;
 mod commands;
 mod conn;
-mod editor;
 mod matching;
 mod output;
 
@@ -60,7 +59,7 @@ fn run() -> Result<(), Error> {
         account: args.account,
         interactive: std::io::stdin().is_terminal(),
         prompt: commands::ask_password,
-        editor: editor::edit,
+        stdin: commands::read_stdin,
     };
     let mut out = std::io::stdout().lock();
     commands::run(&ctx, &args.cmd, &mut out)?;

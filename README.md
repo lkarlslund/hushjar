@@ -52,7 +52,9 @@ For Linux, Windows and macOS.
 
 ## Command line
 
-`huja` comes with Hushjar and shares its unlocked accounts:
+`huja` comes with Hushjar and shares its unlocked accounts. It never opens
+an editor or asks a question, so scripts and agents can use it; only
+`huja unlock` asks for your master password.
 
 ```sh
 huja unlock                    # asks for the master password
@@ -60,7 +62,9 @@ huja get github.com            # the password of the login for github.com
 huja get GitHub --field username
 huja code GitHub               # the current verification code
 huja list --fields name,user,folder
-huja add "Router" admin --uri http://192.168.1.1   # opens your editor
+printf '%s\n' "$PASSWORD" | huja add Router admin --uri http://192.168.1.1 --password-stdin
+huja add "Staging DB" deploy --folder Work --generate --length 24   # prints the new password
+huja edit Router --generate --notes "rotated"
 huja lock
 ```
 
@@ -69,8 +73,8 @@ accounts unlocked until they lock after your "Lock after" time, or until
 `huja lock`. You can turn command-line access off in Settings, or have
 Hushjar ask in its window before `huja` reads or changes an item; a master
 password typed into `huja unlock` skips the asking, so it also works over
-SSH. `huja help` lists
-every command.
+SSH. `huja help` lists every command, and [docs/cli.md](docs/cli.md)
+describes them for scripts and agents.
 
 ## Install
 
