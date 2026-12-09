@@ -32,10 +32,10 @@ accounts: it keeps an offline copy of the vault, fills the clipboard, \
 generates passwords and serves the vault's SSH keys as an SSH agent."""
 section = "utils"
 priority = "optional"
-depends = "$auto, libegl1, libgl1, libwayland-client0, libwayland-egl1, libxkbcommon0, libxkbcommon-x11-0, libx11-6, libx11-xcb1, libxcb1, libxcursor1, libxi6, libxrender1, libdbus-1-3"
+# The command line and the background service come in the huja package.
+depends = "$auto, huja, libegl1, libgl1, libwayland-client0, libwayland-egl1, libxkbcommon0, libxkbcommon-x11-0, libx11-6, libx11-xcb1, libxcb1, libxcursor1, libxi6, libxrender1, libdbus-1-3"
 assets = [
     ["target/release/hushjar", "usr/bin/", "755"],
-    ["target/release/huja", "usr/bin/", "755"],
     ["../../packaging/linux/io.github.lkarlslund.Hushjar.desktop", "usr/share/applications/", "644"],
     ["../../packaging/linux/io.github.lkarlslund.Hushjar.svg", "usr/share/icons/hicolor/scalable/apps/", "644"],
     ["../../packaging/linux/io.github.lkarlslund.Hushjar.policy", "usr/share/polkit-1/actions/", "644"],

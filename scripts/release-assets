@@ -18,6 +18,10 @@ packages=(
     "hushjar-${tag}-1-x86_64.pkg.tar.zst"
     "hushjar-${tag}-1-aarch64.pkg.tar.zst"
 )
+# huja alone, for machines without the app.
+for p in "${packages[@]}"; do
+    packages+=("huja-${p#hushjar-}")
+done
 for p in "${packages[@]}"; do
     printf '%s\n%s.sha256\n' "$p" "$p"
 done

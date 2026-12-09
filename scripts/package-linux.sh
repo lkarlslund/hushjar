@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # Builds a release and packs it as dist/hushjar-<version>-linux-<arch>.tar.gz (amd64 or arm64),
-# laid out like a prefix so it installs with
+# the app with huja, and dist/huja-<version>-linux-<arch>.tar.gz, huja alone
+# (no graphics libraries needed, for servers). Both are laid out like a
+# prefix so they install with
 #   tar -xzf <file> --strip-components=1 -C /usr/local
 # or into ~/.local. Pass --no-build to pack an existing target/release build.
 set -euo pipefail
@@ -25,6 +27,16 @@ install -Dm0755 target/release/huja "$stage/bin/huja"
 install -Dm0644 "packaging/linux/$id.desktop" "$stage/share/applications/$id.desktop"
 install -Dm0644 "packaging/linux/$id.svg" "$stage/share/icons/hicolor/scalable/apps/$id.svg"
 install -Dm0644 README.md "$stage/share/doc/hushjar/README.md"
+install -Dm0644 docs/cli.md "$stage/share/doc/hushjar/cli.md"
 tar -C dist -czf "dist/$name.tar.gz" "$name"
 rm -rf "$stage"
 echo "dist/$name.tar.gz"
+
+cli=huja-$version-linux-$arch
+stage=dist/$cli
+rm -rf "$stage"
+install -Dm0755 target/release/huja "$stage/bin/huja"
+install -Dm0644 docs/cli.md "$stage/share/doc/huja/cli.md"
+tar -C dist -czf "dist/$cli.tar.gz" "$cli"
+rm -rf "$stage"
+echo "dist/$cli.tar.gz"

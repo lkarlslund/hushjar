@@ -83,11 +83,15 @@ twice a day whenever something has changed.
 
 | System | Download | Install |
 | --- | --- | --- |
-| Arch Linux | `hushjar-<version>-1-x86_64.pkg.tar.zst` (or `aarch64`) | `sudo pacman -U <file>` |
-| Ubuntu 24.04 and 26.04 | `hushjar-<version>-ubuntu<release>-<arch>.deb` | `sudo apt install ./<file>` |
+| Arch Linux | `hushjar-<version>-1-x86_64.pkg.tar.zst` and `huja-<version>-1-x86_64.pkg.tar.zst` (or `aarch64`) | `sudo pacman -U <both files>` |
+| Ubuntu 24.04 and 26.04 | `hushjar-<version>-ubuntu<release>-<arch>.deb` and `huja-<version>-ubuntu<release>-<arch>.deb` | `sudo apt install ./<both files>` |
 | Other Linux | `hushjar-<version>-linux-<arch>.tar.gz` | Unpack it under a prefix such as `/usr/local` |
 | Windows | `hushjar-<version>-windows-<arch>.zip` | Unpack it and run `hushjar.exe` |
 | macOS | `hushjar-<version>-macos-<arch>.zip` | Unpack it and open `Hushjar.app`; approve it on first launch |
+
+The app comes with `huja`. For a server or any machine without a desktop,
+take only the `huja-…` file for your system: it needs no graphics libraries,
+and runs the background service and SSH agent itself.
 
 An early Android build can be built from source.
 
