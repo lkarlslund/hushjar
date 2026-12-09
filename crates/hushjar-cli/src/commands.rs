@@ -11,17 +11,20 @@ use hushjar_daemon::worker::{Command, Event};
 use zeroize::Zeroizing;
 
 use crate::Error;
-use crate::args::{Cmd, Needle, USAGE};
+use crate::args::{Changes, Cmd, Generate, Needle, NewPassword, USAGE};
 use crate::conn::{self, Conn, SLOW};
-use crate::{editor, matching, output};
+use crate::{matching, output};
+
+/// `huja usage`: the guide for scripts and agents, as built.
+const GUIDE: &str = include_str!("../../../docs/cli.md");
 
 pub const LOCKED: &str = "Hushjar is locked; run huja unlock";
 const SIGN_IN_AGAIN: &str = "sign in again in the Hushjar app";
 
 /// Asks for a password without echo; the text is the prompt.
 pub type Prompt = fn(&str) -> std::io::Result<Zeroizing<String>>;
-/// Lets the user edit a text and returns the result.
-pub type Editor = fn(&str) -> Result<Zeroizing<String>, Error>;
+/// Reads standard input to its end.
+pub type Stdin = fn() -> std::io::Result<Zeroizing<String>>;
 
 /// What the commands need from their surroundings.
 pub struct Ctx {
@@ -29,11 +32,11 @@ pub struct Ctx {
     pub location: Result<(PathBuf, PathBuf), String>,
     /// `--account`.
     pub account: Option<String>,
-    /// Whether standard input is a terminal: reading commands then unlock
-    /// first when everything is locked.
+    /// Whether standard input is a terminal (`--password-stdin` needs it
+    /// piped).
     pub interactive: bool,
     pub prompt: Prompt,
-    pub editor: Editor,
+    pub stdin: Stdin,
 }
 
 impl Ctx {
@@ -52,6 +55,67 @@ impl Ctx {
     }
 }
 
+/// Reads standard input to its end.
+pub fn read_stdin() -> std::io::Result<Zeroizing<String>> {
+    use std::io::Read;
+    let mut text = Zeroizing::new(String::new());
+    std::io::stdin().read_to_string(&mut text)?;
+    Ok(text)
+}
+
+/// A new password, as `huja generate` makes it.
+fn make_password(options: &Generate) -> Result<Zeroizing<String>, Error> {
+    if options.diceware {
+        generator::passphrase(&PassphraseOptions {
+            num_words: options.len.unwrap_or(5),
+            ..PassphraseOptions::default()
+        })
+    } else {
+        let letters = !options.only_numbers;
+        let special = !options.no_symbols && !options.only_numbers;
+        generator::password(&PasswordOptions {
+            length: options.len.unwrap_or(16),
+            lowercase: letters,
+            uppercase: letters,
+            numbers: true,
+            special,
+            min_lowercase: u8::from(letters),
+            min_uppercase: u8::from(letters),
+            min_number: 1,
+            min_special: u8::from(special),
+            avoid_ambiguous: options.nonconfusables,
+        })
+    }
+    .map_err(|e| Error::msg(e.to_string()))
+}
+
+/// The password `--password-stdin` or `--generate` asks for; a generated
+/// one is printed, so that the caller learns it.
+fn new_password(
+    ctx: &Ctx,
+    out: &mut impl Write,
+    how: &NewPassword,
+) -> Result<Zeroizing<String>, Error> {
+    match how {
+        NewPassword::Stdin => {
+            if ctx.interactive {
+                return Err(Error::msg("--password-stdin needs the password piped in"));
+            }
+            let text = (ctx.stdin)()?;
+            let line = text.lines().next().unwrap_or_default();
+            if line.is_empty() {
+                return Err(Error::msg("no password on standard input"));
+            }
+            Ok(Zeroizing::new(line.to_string()))
+        }
+        NewPassword::Generate(options) => {
+            let password = make_password(options)?;
+            writeln!(out, "{}", password.as_str())?;
+            Ok(password)
+        }
+    }
+}
+
 /// Asks for a password on the terminal.
 pub fn ask_password(prompt: &str) -> std::io::Result<Zeroizing<String>> {
     rpassword::prompt_password(prompt).map(Zeroizing::new)
@@ -60,6 +124,7 @@ pub fn ask_password(prompt: &str) -> std::io::Result<Zeroizing<String>> {
 pub fn run(ctx: &Ctx, cmd: &Cmd, out: &mut impl Write) -> Result<(), Error> {
     match cmd {
         Cmd::Help => out.write_all(USAGE.as_bytes()).map_err(Error::from),
+        Cmd::Usage => out.write_all(GUIDE.as_bytes()).map_err(Error::from),
         Cmd::Version => writeln!(out, "huja {}", hushjar_core::VERSION).map_err(Error::from),
         Cmd::Daemon => conn::run_daemon(),
         Cmd::Status => status(ctx, out),
@@ -110,35 +175,8 @@ pub fn run(ctx: &Ctx, cmd: &Cmd, out: &mut impl Write) -> Result<(), Error> {
             }
             Ok(())
         }
-        Cmd::Generate {
-            len,
-            symbols,
-            only_numbers,
-            nonconfusables,
-            diceware,
-        } => {
-            let password = if *diceware {
-                generator::passphrase(&PassphraseOptions {
-                    num_words: len.unwrap_or(5),
-                    ..PassphraseOptions::default()
-                })
-            } else {
-                let letters = !*only_numbers;
-                let special = *symbols && !*only_numbers;
-                generator::password(&PasswordOptions {
-                    length: len.unwrap_or(16),
-                    lowercase: letters,
-                    uppercase: letters,
-                    numbers: true,
-                    special,
-                    min_lowercase: u8::from(letters),
-                    min_uppercase: u8::from(letters),
-                    min_number: 1,
-                    min_special: u8::from(special),
-                    avoid_ambiguous: *nonconfusables,
-                })
-            }
-            .map_err(|e| Error::msg(e.to_string()))?;
+        Cmd::Generate(options) => {
+            let password = make_password(options)?;
             writeln!(out, "{}", password.as_str())?;
             Ok(())
         }
@@ -147,8 +185,21 @@ pub fn run(ctx: &Ctx, cmd: &Cmd, out: &mut impl Write) -> Result<(), Error> {
             user,
             uris,
             folder,
-        } => add(ctx, name, user.as_deref(), uris, folder.as_deref()),
-        Cmd::Edit { needle } => edit(ctx, needle),
+            notes,
+            password,
+        } => add(
+            ctx,
+            out,
+            NewLogin {
+                name,
+                user: user.as_deref(),
+                uris,
+                folder: folder.as_deref(),
+                notes: notes.as_deref(),
+                password: password.as_ref(),
+            },
+        ),
+        Cmd::Edit { needle, changes } => edit(ctx, out, needle, changes),
         Cmd::Remove { needle } => remove(ctx, needle),
     }
 }
@@ -305,33 +356,15 @@ fn unlock(ctx: &Ctx) -> Result<(), Error> {
 }
 
 /// A connection for a command that reads the vault, and the local IDs of
-/// the chosen accounts that are unlocked. When none is, it unlocks them
-/// first if there is a terminal to ask on.
+/// the chosen accounts that are unlocked. Never asks for a password: with
+/// everything locked it fails, and the user runs `huja unlock`.
 fn reading(ctx: &Ctx) -> Result<(Conn, Vec<String>), Error> {
-    let socket = ctx.socket()?;
-    let conn = Conn::open_or_start(socket)?;
-    let chosen = select(&conn.accounts, ctx.account.as_deref())?;
-    let open = |chosen: &[AccountInfo]| -> Vec<String> {
-        chosen
-            .iter()
-            .filter(|a| a.unlocked)
-            .map(|a| a.profile.id.clone())
-            .collect()
-    };
-    let ids = open(&chosen);
-    if !ids.is_empty() {
-        return Ok((conn, ids));
-    }
-    if !ctx.interactive || chosen.is_empty() {
-        return Err(Error::msg(LOCKED));
-    }
-    unlock_accounts(ctx, &conn, &chosen)?;
-    // A fresh connection: events still coming from the unlock (its sync)
-    // go to the old one, which is dropped here.
-    drop(conn);
-    let conn = Conn::open(socket)?;
-    let chosen = select(&conn.accounts, ctx.account.as_deref())?;
-    let ids = open(&chosen);
+    let conn = Conn::open_or_start(ctx.socket()?)?;
+    let ids: Vec<String> = select(&conn.accounts, ctx.account.as_deref())?
+        .iter()
+        .filter(|a| a.unlocked)
+        .map(|a| a.profile.id.clone())
+        .collect();
     if ids.is_empty() {
         return Err(Error::msg(LOCKED));
     }
@@ -405,14 +438,27 @@ fn save(conn: &Conn, account: &str, item: Item) -> Result<(), Error> {
     })
 }
 
-fn add(
-    ctx: &Ctx,
-    name: &str,
-    user: Option<&str>,
-    uris: &[String],
-    folder: Option<&str>,
-) -> Result<(), Error> {
-    if name.trim().is_empty() {
+/// What `huja add` makes.
+struct NewLogin<'a> {
+    name: &'a str,
+    user: Option<&'a str>,
+    uris: &'a [String],
+    folder: Option<&'a str>,
+    notes: Option<&'a str>,
+    password: Option<&'a NewPassword>,
+}
+
+fn uri_list(uris: &[String]) -> Vec<Uri> {
+    uris.iter()
+        .map(|uri| Uri {
+            uri: uri.clone(),
+            match_type: None,
+        })
+        .collect()
+}
+
+fn add(ctx: &Ctx, out: &mut impl Write, new: NewLogin) -> Result<(), Error> {
+    if new.name.trim().is_empty() {
         return Err(Error::msg("give the item a name"));
     }
     let (conn, open) = reading(ctx)?;
@@ -421,7 +467,7 @@ fn add(
             "several accounts are unlocked; choose one with --account",
         ));
     };
-    let folder_id = match folder {
+    let folder_id = match new.folder {
         None => None,
         Some(wanted) => {
             let (_, folders) = conn.list()?;
@@ -433,54 +479,53 @@ fn add(
             Some(id)
         }
     };
-    let text = (ctx.editor)(&editor::format("", ""))?;
-    let (password, notes) = editor::parse(&text);
     let mut item = Item::new(ItemKind::Login, None, folder_id);
-    item.name = name.to_string();
-    item.login.username = user.unwrap_or_default().to_string();
-    item.login.password = password.to_string();
-    item.login.uris = uris
-        .iter()
-        .map(|uri| Uri {
-            uri: uri.clone(),
-            match_type: None,
-        })
-        .collect();
-    item.notes = notes.to_string();
+    item.name = new.name.to_string();
+    item.login.username = new.user.unwrap_or_default().to_string();
+    item.login.uris = uri_list(new.uris);
+    item.notes = new.notes.unwrap_or_default().to_string();
+    if let Some(how) = new.password {
+        item.login.password = new_password(ctx, out, how)?.to_string();
+    }
     save(&conn, account, item)
 }
 
-fn edit(ctx: &Ctx, needle: &Needle) -> Result<(), Error> {
+fn edit(ctx: &Ctx, out: &mut impl Write, needle: &Needle, changes: &Changes) -> Result<(), Error> {
     let (conn, found) = pick(ctx, needle)?;
     let item = conn.get(&found.account, &found.id)?;
     if !item.editable || !item.kind.editable() {
         return Err(Error::msg(format!("{} cannot be changed", item.name)));
     }
-    if output::password_hidden(&item) {
+    let login = item.kind == ItemKind::Login;
+    if !login
+        && (changes.password.is_some() || changes.username.is_some() || changes.uris.is_some())
+    {
+        return Err(Error::msg(format!(
+            "{} is not a login: only --name and --notes apply",
+            item.name
+        )));
+    }
+    if changes.password.is_some() && output::password_hidden(&item) {
         return Err(Error::msg(output::HIDDEN));
     }
-    // Logins: the password, then the notes. Other items: only the notes.
-    let login = item.kind == ItemKind::Login;
-    let initial = if login {
-        editor::format(&item.login.password, &item.notes)
-    } else {
-        let mut notes = Zeroizing::new(item.notes.clone());
-        if !notes.is_empty() && !notes.ends_with('\n') {
-            notes.push('\n');
-        }
-        notes
-    };
-    let text = (ctx.editor)(&initial)?;
     let mut edited = (*item).clone();
-    if login {
-        let (password, notes) = editor::parse(&text);
-        edited.login.password = password.to_string();
-        edited.notes = notes.to_string();
-    } else {
-        edited.notes = text.trim_end_matches(['\n', '\r']).to_string();
+    if let Some(name) = &changes.name {
+        if name.trim().is_empty() {
+            return Err(Error::msg("give the item a name"));
+        }
+        edited.name = name.clone();
     }
-    if edited.login.password == item.login.password && edited.notes == item.notes {
-        return Ok(());
+    if let Some(username) = &changes.username {
+        edited.login.username = username.clone();
+    }
+    if let Some(uris) = &changes.uris {
+        edited.login.uris = uri_list(uris);
+    }
+    if let Some(notes) = &changes.notes {
+        edited.notes = notes.clone();
+    }
+    if let Some(how) = &changes.password {
+        edited.login.password = new_password(ctx, out, how)?.to_string();
     }
     edited.note_password_change(&item);
     save(&conn, &found.account, edited)
@@ -571,8 +616,8 @@ mod tests {
         Err(std::io::ErrorKind::Unsupported.into())
     }
 
-    fn no_editor(_: &str) -> Result<Zeroizing<String>, Error> {
-        Err(Error::msg("no editor in tests"))
+    fn no_stdin() -> std::io::Result<Zeroizing<String>> {
+        Ok(Zeroizing::new(String::new()))
     }
 
     #[test]
@@ -589,7 +634,7 @@ mod tests {
             account: None,
             interactive: false,
             prompt: no_prompt,
-            editor: no_editor,
+            stdin: no_stdin,
         };
         let mut out = Vec::new();
         run(&ctx, &Cmd::Status, &mut out).unwrap();

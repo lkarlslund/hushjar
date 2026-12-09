@@ -2528,7 +2528,6 @@ dependencies = [
 name = "hushjar-cli"
 version = "0.1.0"
 dependencies = [
- "getrandom 0.4.3",
  "hushjar-core",
  "hushjar-daemon",
  "rpassword",

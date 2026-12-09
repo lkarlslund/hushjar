@@ -46,9 +46,42 @@ pub struct Needle {
     pub folder: Option<String>,
 }
 
+/// How to make a new password (`huja generate`, `--generate`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Generate {
+    /// Characters, or words with `diceware`.
+    pub len: Option<u8>,
+    pub no_symbols: bool,
+    pub only_numbers: bool,
+    pub nonconfusables: bool,
+    pub diceware: bool,
+}
+
+/// Where a new password comes from (`huja add`, `huja edit`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum NewPassword {
+    /// The first line of standard input (`--password-stdin`).
+    Stdin,
+    /// A new one, printed (`--generate`).
+    Generate(Generate),
+}
+
+/// What `huja edit` changes; `None` leaves it as it is.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Changes {
+    pub password: Option<NewPassword>,
+    pub name: Option<String>,
+    pub username: Option<String>,
+    /// Replaces every URI.
+    pub uris: Option<Vec<String>>,
+    pub notes: Option<String>,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Cmd {
     Help,
+    /// The full guide (docs/cli.md).
+    Usage,
     Version,
     Daemon,
     Status,
@@ -77,21 +110,18 @@ pub enum Cmd {
     History {
         needle: Needle,
     },
-    Generate {
-        len: Option<u8>,
-        symbols: bool,
-        only_numbers: bool,
-        nonconfusables: bool,
-        diceware: bool,
-    },
+    Generate(Generate),
     Add {
         name: String,
         user: Option<String>,
         uris: Vec<String>,
         folder: Option<String>,
+        notes: Option<String>,
+        password: Option<NewPassword>,
     },
     Edit {
         needle: Needle,
+        changes: Changes,
     },
     Remove {
         needle: Needle,
@@ -125,23 +155,28 @@ Commands:
                               print the item's password history
   generate [LEN] [--no-symbols] [--only-numbers] [--nonconfusables] [--diceware]
                               print a new password (LEN words with --diceware)
-  add NAME [USER] [--uri URI].. [--folder F]
-                              add a login; the editor opens for the password and notes
-  edit NEEDLE [USER] [--folder F]
-                              change an item's password and notes in the editor
+  add NAME [USER] [--uri URI].. [--folder F] [--notes TEXT] [PASSWORD]
+                              add a login
+  edit NEEDLE [USER] [--folder F] [--name N] [--username U] [--uri URI]..
+      [--notes TEXT] [PASSWORD]
+                              change an item; --uri replaces all its URIs
   remove NEEDLE [USER] [--folder F]
                               move an item to the trash
   stop-agent                  stop the Hushjar daemon
   daemon                      run the daemon in the foreground
   help, --help                show this text
+  usage                       print the full guide, for scripts and agents
   --version                   show the version
 
 Options for every command:
   --account A                 only the account with this email, ID or server name
 
+PASSWORD, for add and edit, is one of:
+  --password-stdin            read it from the first line of standard input
+  --generate [--length N] [--no-symbols] [--only-numbers] [--nonconfusables]
+      [--diceware]            make a new one, as generate does, and print it
+
 NEEDLE is an item's ID, its name, or an address whose host matches a URI.
-The editor is $VISUAL or $EDITOR. In it the first line is the password and
-the rest is the notes.
 ";
 
 /// The options a command takes: those with a value and plain flags.
@@ -201,9 +236,10 @@ fn spec(command: &str) -> Option<Spec> {
         flags: none,
         args: (1, 2),
     };
+    const GENERATE: [&str; 4] = ["no-symbols", "only-numbers", "nonconfusables", "diceware"];
     Some(match command {
-        "help" | "version" | "daemon" | "status" | "unlocked" | "unlock" | "lock" | "sync"
-        | "stop-agent" => plain((0, 0)),
+        "help" | "usage" | "version" | "daemon" | "status" | "unlocked" | "unlock" | "lock"
+        | "sync" | "stop-agent" => plain((0, 0)),
         "list" => Spec {
             values: &["fields"],
             flags: none,
@@ -219,15 +255,34 @@ fn spec(command: &str) -> Option<Spec> {
             flags: none,
             args: (1, 1),
         },
-        "code" | "history" | "edit" | "remove" => needle,
+        "code" | "history" | "remove" => needle,
         "generate" => Spec {
             values: none,
-            flags: &["no-symbols", "only-numbers", "nonconfusables", "diceware"],
+            flags: &GENERATE,
             args: (0, 1),
         },
         "add" => Spec {
-            values: &["uri", "folder"],
-            flags: none,
+            values: &["uri", "folder", "notes", "length"],
+            flags: &[
+                "password-stdin",
+                "generate",
+                "no-symbols",
+                "only-numbers",
+                "nonconfusables",
+                "diceware",
+            ],
+            args: (1, 2),
+        },
+        "edit" => Spec {
+            values: &["folder", "name", "username", "uri", "notes", "length"],
+            flags: &[
+                "password-stdin",
+                "generate",
+                "no-symbols",
+                "only-numbers",
+                "nonconfusables",
+                "diceware",
+            ],
             args: (1, 2),
         },
         _ => return None,
@@ -312,6 +367,47 @@ fn parse_options(
     Ok(parsed)
 }
 
+fn generate_options(p: &Parsed, len: Option<String>) -> Result<Generate, Error> {
+    Ok(Generate {
+        len: len
+            .map(|s| {
+                s.parse::<u8>()
+                    .map_err(|_| Error::msg(format!("'{s}' is not a length")))
+            })
+            .transpose()?,
+        no_symbols: p.flag("no-symbols"),
+        only_numbers: p.flag("only-numbers"),
+        nonconfusables: p.flag("nonconfusables"),
+        diceware: p.flag("diceware"),
+    })
+}
+
+/// `--password-stdin` or `--generate` (with its options), or neither.
+fn new_password(p: &Parsed) -> Result<Option<NewPassword>, Error> {
+    let generating = p.flag("generate");
+    let options = [
+        "length",
+        "no-symbols",
+        "only-numbers",
+        "nonconfusables",
+        "diceware",
+    ];
+    if !generating && options.iter().any(|o| p.flag(o) || p.value(o).is_some()) {
+        return Err(Error::msg("password options need --generate"));
+    }
+    match (p.flag("password-stdin"), generating) {
+        (true, true) => Err(Error::msg(
+            "use either --password-stdin or --generate, not both",
+        )),
+        (true, false) => Ok(Some(NewPassword::Stdin)),
+        (false, true) => Ok(Some(NewPassword::Generate(generate_options(
+            p,
+            p.value("length"),
+        )?))),
+        (false, false) => Ok(None),
+    }
+}
+
 /// Parses the arguments after the program's name.
 pub fn parse(tokens: &[String]) -> Result<Args, Error> {
     let mut account = None;
@@ -382,6 +478,7 @@ pub fn parse(tokens: &[String]) -> Result<Args, Error> {
         }
     };
     let cmd = match command.as_str() {
+        "usage" => Cmd::Usage,
         "version" => Cmd::Version,
         "daemon" => Cmd::Daemon,
         "status" => Cmd::Status,
@@ -406,27 +503,32 @@ pub fn parse(tokens: &[String]) -> Result<Args, Error> {
         },
         "code" => Cmd::Code { needle: p.needle() },
         "history" => Cmd::History { needle: p.needle() },
-        "edit" => Cmd::Edit { needle: p.needle() },
+        "edit" => {
+            let uris = p.all("uri");
+            let changes = Changes {
+                password: new_password(&p)?,
+                name: p.value("name"),
+                username: p.value("username"),
+                uris: (!uris.is_empty()).then_some(uris),
+                notes: p.value("notes"),
+            };
+            if changes == Changes::default() {
+                return Err(Error::msg("nothing to change; see huja help"));
+            }
+            Cmd::Edit {
+                needle: p.needle(),
+                changes,
+            }
+        }
         "remove" => Cmd::Remove { needle: p.needle() },
-        "generate" => Cmd::Generate {
-            len: p
-                .args
-                .first()
-                .map(|s| {
-                    s.parse::<u8>()
-                        .map_err(|_| Error::msg(format!("'{s}' is not a length")))
-                })
-                .transpose()?,
-            symbols: !p.flag("no-symbols"),
-            only_numbers: p.flag("only-numbers"),
-            nonconfusables: p.flag("nonconfusables"),
-            diceware: p.flag("diceware"),
-        },
+        "generate" => Cmd::Generate(generate_options(&p, p.args.first().cloned())?),
         "add" => Cmd::Add {
             name: p.args[0].clone(),
             user: p.args.get(1).cloned(),
             uris: p.all("uri"),
             folder: p.value("folder"),
+            notes: p.value("notes"),
+            password: new_password(&p)?,
         },
         _ => Cmd::Help,
     };
@@ -453,6 +555,7 @@ mod tests {
         assert_eq!(cmd("help"), Cmd::Help);
         assert_eq!(cmd("get --help"), Cmd::Help);
         assert_eq!(cmd("--version"), Cmd::Version);
+        assert_eq!(cmd("usage"), Cmd::Usage);
     }
 
     #[test]
@@ -524,21 +627,65 @@ mod tests {
                 user: Some("sam".into()),
                 uris: vec!["https://a.example.com".into(), "b.example.com".into()],
                 folder: Some("Work".into()),
+                notes: None,
+                password: None,
             }
         );
+    }
+
+    #[test]
+    fn add_and_edit_take_the_password_from_stdin_or_generate_it() {
+        assert!(matches!(
+            cmd("add Mail --password-stdin"),
+            Cmd::Add {
+                password: Some(NewPassword::Stdin),
+                ..
+            }
+        ));
+        assert!(matches!(
+            cmd("add Mail --generate --length 24 --no-symbols"),
+            Cmd::Add {
+                password: Some(NewPassword::Generate(Generate {
+                    len: Some(24),
+                    no_symbols: true,
+                    ..
+                })),
+                ..
+            }
+        ));
+        assert!(args("add Mail --password-stdin --generate").is_err());
+        assert!(args("add Mail --length 24").is_err());
+        assert_eq!(
+            cmd("edit Mail sam --username sam2 --uri a.example --uri b.example --notes hi"),
+            Cmd::Edit {
+                needle: Needle {
+                    needle: "Mail".into(),
+                    user: Some("sam".into()),
+                    folder: None,
+                },
+                changes: Changes {
+                    password: None,
+                    name: None,
+                    username: Some("sam2".into()),
+                    uris: Some(vec!["a.example".into(), "b.example".into()]),
+                    notes: Some("hi".into()),
+                },
+            }
+        );
+        assert!(args("edit Mail").is_err());
     }
 
     #[test]
     fn generate_flags() {
         assert_eq!(
             cmd("gen 20 --no-symbols --nonconfusables"),
-            Cmd::Generate {
+            Cmd::Generate(Generate {
                 len: Some(20),
-                symbols: false,
+                no_symbols: true,
                 only_numbers: false,
                 nonconfusables: true,
                 diceware: false,
-            }
+            })
         );
         assert!(args("generate lots").is_err());
     }
