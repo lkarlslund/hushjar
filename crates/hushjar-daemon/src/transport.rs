@@ -5,9 +5,13 @@
 //! message as JSON. Frames carry decrypted secrets, so their buffers are
 //! wiped after use.
 
-use std::io::{self, ErrorKind, Read, Write};
+use std::io::{self, ErrorKind};
+#[cfg(unix)]
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{Receiver, Sender};
+use std::sync::mpsc::Receiver;
+#[cfg(unix)]
+use std::sync::mpsc::Sender;
 
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -557,7 +561,7 @@ mod tests {
         client.send(Request::List);
         assert!(matches!(
             messages.recv().unwrap(),
-            Message::Items { items } if items.is_empty()
+            Message::Items { items, .. } if items.is_empty()
         ));
         client.send(Request::Shutdown);
         assert!(matches!(messages.recv().unwrap(), Message::Closing));

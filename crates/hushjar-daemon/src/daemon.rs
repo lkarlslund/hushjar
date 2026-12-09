@@ -69,6 +69,15 @@ pub struct ItemSummary {
     pub has_totp: bool,
 }
 
+/// A folder of an unlocked account.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FolderSummary {
+    pub account: String,
+    pub id: String,
+    /// "a/b" when nested.
+    pub name: String,
+}
+
 impl ItemSummary {
     fn new(account: &str, vault: &Vault, item: &Item) -> Self {
         let folder = item
@@ -104,8 +113,12 @@ pub enum Message {
     Event { account: String, event: Event },
     /// Another client added an account. Its state follows as events.
     AccountAdded { profile: Box<Profile> },
-    /// The answer to [`Request::List`].
-    Items { items: Vec<ItemSummary> },
+    /// The answer to [`Request::List`]: the items and folders of the
+    /// unlocked accounts.
+    Items {
+        items: Vec<ItemSummary>,
+        folders: Vec<FolderSummary>,
+    },
     /// The answer to [`Request::Get`].
     Item { account: String, item: Box<Item> },
     /// A request this client may not make, or that cannot be answered now.
@@ -425,10 +438,16 @@ impl Dispatcher {
         self.send(client, Message::Welcome { accounts });
     }
 
-    fn list(&self) -> Vec<ItemSummary> {
+    fn list(&self) -> (Vec<ItemSummary>, Vec<FolderSummary>) {
         let mut items = Vec::new();
+        let mut folders = Vec::new();
         for a in &self.accounts {
             if let Some(vault) = &a.known.vault {
+                folders.extend(vault.folders.iter().map(|f| FolderSummary {
+                    account: a.profile.id.clone(),
+                    id: f.id.clone(),
+                    name: f.name.clone(),
+                }));
                 items.extend(
                     vault
                         .items
@@ -438,7 +457,7 @@ impl Dispatcher {
                 );
             }
         }
-        items
+        (items, folders)
     }
 
     fn get(&self, account: &str, id: &str) -> Result<Item, String> {
@@ -509,7 +528,8 @@ impl Dispatcher {
             }
             Request::List => {
                 let message = if command_line_allowed(&self.store) {
-                    Message::Items { items: self.list() }
+                    let (items, folders) = self.list();
+                    Message::Items { items, folders }
                 } else {
                     Message::Denied {
                         message: CLI_OFF.into(),
