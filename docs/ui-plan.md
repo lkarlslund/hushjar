@@ -339,8 +339,8 @@ also opens as a small popup from the Generate button on hidden fields.
 | Hushjar browser extension with a Native Messaging helper | Later |
 | Android, macOS, iOS and Windows credential providers | M5 |
 | Secret Service provider for other apps | Maybe |
-| Command-line tool `hj` (rbw style), sharing the app's unlocked accounts through the daemon | Done |
-| Daemon that runs without the app (`hj daemon`), with its own idle lock | Done; SSH agent and sign-in still need the app |
+| Command-line tool `huja` (rbw style), sharing the app's unlocked accounts through the daemon | Done |
+| Daemon that runs without the app (`huja daemon`), with its own idle lock | Done; SSH agent and sign-in still need the app |
 | One app at a time: a second launch shows the first window | Done |
 | git credential helper | Maybe |
 | Auto-type | Maybe; not possible on Wayland in general |

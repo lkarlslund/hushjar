@@ -1,6 +1,6 @@
 [package]
 name = "hushjar-cli"
-description = "hj, the command line for Hushjar"
+description = "huja, the command line for Hushjar"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -9,7 +9,7 @@ license.workspace = true
 repository.workspace = true
 
 [[bin]]
-name = "hj"
+name = "huja"
 path = "src/main.rs"
 
 [dependencies]

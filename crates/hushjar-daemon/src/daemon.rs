@@ -66,7 +66,7 @@ pub struct AccountInfo {
     pub unlocked: bool,
 }
 
-/// What `hj list` shows of an item: no secrets.
+/// What `huja list` shows of an item: no secrets.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ItemSummary {
     /// The account's local ID.
@@ -1097,7 +1097,7 @@ mod tests {
         let daemon = Daemon::start_with(store, false);
         let (cli, cli_rx) = daemon.connect();
         assert!(matches!(cli_rx.recv().unwrap(), Message::Welcome { .. }));
-        // Only hj is connected: nobody can answer, so the request fails.
+        // Only huja is connected: nobody can answer, so the request fails.
         let (prompt, answer) = Prompt::new("ssh wants a key");
         daemon.input.send(Input::Prompt(prompt)).unwrap();
         assert!(!answer.recv().unwrap());
@@ -1117,7 +1117,9 @@ mod tests {
         };
         app.send(Request::AnswerSshPrompt { id, allow: true });
         assert!(answer.recv().unwrap());
-        assert!(matches!(app_rx.recv().unwrap(), Message::SshPromptDone { id: done } if done == id));
+        assert!(
+            matches!(app_rx.recv().unwrap(), Message::SshPromptDone { id: done } if done == id)
+        );
 
         // An app that goes away leaves its open prompts refused.
         let (prompt, answer) = Prompt::new("again");

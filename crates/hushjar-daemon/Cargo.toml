@@ -1,6 +1,6 @@
 [package]
 name = "hushjar-daemon"
-description = "Holds Hushjar's unlocked accounts and serves the app and the hj command"
+description = "Holds Hushjar's unlocked accounts and serves the app and the huja command"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

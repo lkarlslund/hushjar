@@ -59,11 +59,7 @@ pub(super) fn render_settings(win: &AppWindow, st: &Shared) {
                 "Listening on {} and offering {} {}.",
                 path,
                 state.agent_keys,
-                if state.agent_keys == 1 {
-                    "key"
-                } else {
-                    "keys"
-                }
+                if state.agent_keys == 1 { "key" } else { "keys" }
             ),
             Err(e) => format!("The SSH agent is not running: {e}"),
         }
@@ -198,9 +194,7 @@ pub(super) fn wire_settings(w: &AppWindow, state: &Shared) {
     on!(on_copy_agent_line, |win, st| {
         let path = {
             let state = st.borrow();
-            state
-                .agent
-                .clone()
+            state.agent.clone()
         };
         match path {
             Ok(path) => copy_plain(&win, st, &format!("export SSH_AUTH_SOCK={path}")),

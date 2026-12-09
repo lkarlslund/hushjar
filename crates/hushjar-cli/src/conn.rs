@@ -1,6 +1,6 @@
 //! The connection to the daemon, starting it when needed, and running it.
 //!
-//! `hj` never subscribes: the daemon then sends it only the answers to its
+//! `huja` never subscribes: the daemon then sends it only the answers to its
 //! own requests, without vaults.
 
 use std::path::{Path, PathBuf};
@@ -26,7 +26,7 @@ const QUICK: Duration = Duration::from_secs(15);
 const STARTUP: Duration = Duration::from_secs(5);
 
 /// Ends the error when an app of another version runs.
-pub const RESTART_APP: &str = "quit the Hushjar app and start it again to use this hj";
+pub const RESTART_APP: &str = "quit the Hushjar app and start it again to use this huja";
 
 /// Says that a daemon of another version stopped to make way.
 const GONE: &str = "the Hushjar daemon of another version stopped";
@@ -61,7 +61,7 @@ pub fn open_store(root: PathBuf) -> std::io::Result<Arc<Store>> {
     Ok(Arc::new(store))
 }
 
-/// `hj daemon`: serves the data folder until a client stops it.
+/// `huja daemon`: serves the data folder until a client stops it.
 pub fn run_daemon() -> Result<(), Error> {
     let (root, socket) = locate()?;
     match Conn::open_replacing(&socket, Replace::Headless) {
@@ -79,10 +79,10 @@ pub fn run_daemon() -> Result<(), Error> {
     Ok(())
 }
 
-/// Starts `hj daemon` in the background, detached from this terminal.
+/// Starts `huja daemon` in the background, detached from this terminal.
 fn spawn_daemon() -> Result<(), Error> {
     let exe = std::env::current_exe()
-        .map_err(|e| Error::msg(format!("cannot find the hj program: {e}")))?;
+        .map_err(|e| Error::msg(format!("cannot find the huja program: {e}")))?;
     let mut command = std::process::Command::new(exe);
     command
         .arg("daemon")
@@ -126,9 +126,7 @@ impl Conn {
     fn open_replacing(socket: &Path, replace: Replace) -> Result<Conn, Error> {
         let (client, messages) = match transport::connect(socket, replace) {
             Ok(connection) => connection,
-            Err(ConnectError::OtherVersion {
-                stopping: true, ..
-            }) => {
+            Err(ConnectError::OtherVersion { stopping: true, .. }) => {
                 transport::wait_gone(socket);
                 return Err(Error::msg(GONE));
             }

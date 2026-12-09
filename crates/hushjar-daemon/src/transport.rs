@@ -5,7 +5,7 @@
 //! message as JSON. Frames carry decrypted secrets, so their buffers are
 //! wiped after use.
 //!
-//! The daemon, the app and `hj` must be the same version: the messages
+//! The daemon, the app and `huja` must be the same version: the messages
 //! change between versions without notice. So every connection starts with
 //! a handshake whose three frames ([`Hello`], [`Greeting`], [`Verdict`])
 //! never change. A client that finds another version can ask the daemon to
@@ -19,8 +19,8 @@ use std::sync::mpsc::Receiver;
 #[cfg(unix)]
 use std::sync::mpsc::Sender;
 
-use serde::{Deserialize, Serialize};
 use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
 use crate::daemon::{Client, Daemon, Message, Request};
@@ -100,7 +100,7 @@ pub enum Replace {
     /// Keep running; the client gives up.
     #[default]
     Never,
-    /// Stop unless an app is connected (`hj`: a background daemon of the
+    /// Stop unless an app is connected (`huja`: a background daemon of the
     /// old version goes, an old app stays open).
     Headless,
     /// Stop, closing an old app (a newly started app takes over).
@@ -113,7 +113,10 @@ pub enum ConnectError {
     Io(io::Error),
     /// The daemon is another version. `stopping`: it is on its way out, so
     /// a new one can start once its socket is gone.
-    OtherVersion { version: String, stopping: bool },
+    OtherVersion {
+        version: String,
+        stopping: bool,
+    },
 }
 
 impl std::fmt::Display for ConnectError {
@@ -811,7 +814,7 @@ mod tests {
         let (same, verdict) = handshake(&daemon, "r0001", Replace::Never);
         assert!(!same && !verdict.same && !verdict.stopping);
 
-        // hj leaves a daemon with an app alone...
+        // huja leaves a daemon with an app alone...
         let (app, app_rx) = daemon.connect();
         app.send(Request::Subscribe);
         assert!(matches!(app_rx.recv().unwrap(), Message::Welcome { .. }));

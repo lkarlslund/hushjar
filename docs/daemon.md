@@ -1,21 +1,21 @@
 # The daemon
 
 The accounts live in a daemon: it holds the sessions, one worker thread per
-account, and serves clients. The desktop app and the `hj` command are both
-clients, so `hj` works with or without the app, also on machines without a
+account, and serves clients. The desktop app and the `huja` command are both
+clients, so `huja` works with or without the app, also on machines without a
 desktop.
 
 ## Who runs it
 
 - **The app** connects to the daemon for its data folder when one is
   running. Otherwise it runs the daemon in its own process and serves it on
-  the socket, so `hj` reaches the same unlocked accounts.
-- **`hj`** connects the same way. When nothing answers it starts
-  `hj daemon`, a daemon without a window, in the background.
+  the socket, so `huja` reaches the same unlocked accounts.
+- **`huja`** connects the same way. When nothing answers it starts
+  `huja daemon`, a daemon without a window, in the background.
 - **A second launch of the app** finds an app already connected (the
   welcome says so), asks it to show its window and ends.
 - **Quitting the app** stops the daemon wherever it runs, locking every
-  account, as quitting did before there was a daemon. `hj stop-agent` does
+  account, as quitting did before there was a daemon. `huja stop-agent` does
   the same from the command line.
 - **Android and snapshot runs** keep the daemon to themselves, without a
   socket.
@@ -67,10 +67,10 @@ daemon then sends:
   subscriber when nobody asked (a background sync).
 - **Vault changes a client made** (saved, changed, imported, Send saved,
   item actions) to that client as they are; the other subscribers get
-  `Refreshed` with the new vault, so the app does not mistake `hj`'s save
+  `Refreshed` with the new vault, so the app does not mistake `huja`'s save
   for the end of its own edit.
 
-Clients that did not subscribe (`hj`) get events with the vault left out:
+Clients that did not subscribe (`huja`) get events with the vault left out:
 they ask for what they need with `List` and `Get`.
 
 When a client's sign-in worker signs in, it becomes the account's worker

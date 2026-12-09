@@ -150,8 +150,7 @@ impl Approver for Bridge {
         let mode = {
             let offer = lock(&self.offer);
             let mode = offer.modes.get(&id).copied().unwrap_or(AskMode::FirstTime);
-            if mode == AskMode::Always
-                || mode == AskMode::FirstTime && offer.approved.contains(&id)
+            if mode == AskMode::Always || mode == AskMode::FirstTime && offer.approved.contains(&id)
             {
                 return true;
             }
@@ -521,7 +520,10 @@ mod tests {
     #[test]
     fn always_never_asks() {
         let (b, shown) = bridge(false);
-        b.set_keys(vec![key("a")], HashMap::from([("a".into(), AskMode::Always)]));
+        b.set_keys(
+            vec![key("a")],
+            HashMap::from([("a".into(), AskMode::Always)]),
+        );
         assert!(b.approve(&request("a")));
         assert!(b.approve(&request("a")));
         assert_eq!(*shown.lock().unwrap(), 0);

@@ -26,7 +26,7 @@ $stage = "dist\$name"
 Remove-Item -Recurse -Force $stage -ErrorAction SilentlyContinue
 New-Item -ItemType Directory -Force $stage | Out-Null
 Copy-Item target\release\hushjar.exe $stage
-Copy-Item target\release\hj.exe $stage
+Copy-Item target\release\huja.exe $stage
 Copy-Item README.md $stage
 $zip = "dist\$name.zip"
 Remove-Item -Force $zip -ErrorAction SilentlyContinue

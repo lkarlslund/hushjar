@@ -63,7 +63,7 @@ impl Scratch {
         let mut random = [0u8; 8];
         getrandom::fill(&mut random).map_err(|e| Error::msg(format!("no randomness: {e}")))?;
         let tag: String = random.iter().map(|b| format!("{b:02x}")).collect();
-        let dir = std::env::temp_dir().join(format!("hj-{tag}"));
+        let dir = std::env::temp_dir().join(format!("huja-{tag}"));
         #[cfg_attr(not(unix), allow(unused_mut))]
         let mut builder = fs::DirBuilder::new();
         #[cfg(unix)]
@@ -76,7 +76,7 @@ impl Scratch {
             .create(&dir)
             .map_err(|e| Error::msg(format!("cannot make a temporary folder: {e}")))?;
         Ok(Scratch {
-            file: dir.join("hj-edit.txt"),
+            file: dir.join("huja-edit.txt"),
             dir,
         })
     }

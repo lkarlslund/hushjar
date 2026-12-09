@@ -15,7 +15,7 @@ use crate::args::{Cmd, Needle, USAGE};
 use crate::conn::{self, Conn, SLOW};
 use crate::{editor, matching, output};
 
-pub const LOCKED: &str = "Hushjar is locked; run hj unlock";
+pub const LOCKED: &str = "Hushjar is locked; run huja unlock";
 const SIGN_IN_AGAIN: &str = "sign in again in the Hushjar app";
 
 /// Asks for a password without echo; the text is the prompt.
@@ -60,7 +60,7 @@ pub fn ask_password(prompt: &str) -> std::io::Result<Zeroizing<String>> {
 pub fn run(ctx: &Ctx, cmd: &Cmd, out: &mut impl Write) -> Result<(), Error> {
     match cmd {
         Cmd::Help => out.write_all(USAGE.as_bytes()).map_err(Error::from),
-        Cmd::Version => writeln!(out, "hj {}", env!("CARGO_PKG_VERSION")).map_err(Error::from),
+        Cmd::Version => writeln!(out, "huja {}", hushjar_core::VERSION).map_err(Error::from),
         Cmd::Daemon => conn::run_daemon(),
         Cmd::Status => status(ctx, out),
         Cmd::Unlocked => unlocked(ctx),
@@ -261,7 +261,7 @@ fn unlock_accounts(ctx: &Ctx, conn: &Conn, accounts: &[AccountInfo]) -> Result<(
                 done = true;
                 break;
             }
-            eprintln!("hj: {last}");
+            eprintln!("huja: {last}");
         }
         if !done {
             return Err(Error::msg(format!(
@@ -513,7 +513,7 @@ fn sync(ctx: &Ctx) -> Result<(), Error> {
         if !account.unlocked {
             // Named on purpose: say so. Otherwise locked accounts wait.
             if ctx.account.is_some() {
-                eprintln!("hj: {email} is locked; run hj unlock");
+                eprintln!("huja: {email} is locked; run huja unlock");
                 failed = true;
             }
             continue;
@@ -527,7 +527,7 @@ fn sync(ctx: &Ctx) -> Result<(), Error> {
             _ => None,
         });
         if let Err(Error::Msg(message)) = result {
-            eprintln!("hj: {email}: {message}");
+            eprintln!("huja: {email}: {message}");
             failed = true;
         }
     }
@@ -555,7 +555,7 @@ mod tests {
 
     #[test]
     fn status_and_list_against_a_daemon_with_no_accounts() {
-        let dir = std::env::temp_dir().join(format!("hj-e2e-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("huja-e2e-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let root = dir.join("data");
         let socket = dir.join("run").join("daemon.sock");

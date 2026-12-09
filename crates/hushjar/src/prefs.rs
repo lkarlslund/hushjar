@@ -62,7 +62,7 @@ pub struct Prefs {
     pub start_in_tray: bool,
     /// Show website icons for logins, fetched from the account's server.
     pub website_icons: bool,
-    /// Let `hj` read unlocked vaults. The daemon reads this key itself.
+    /// Let `huja` read unlocked vaults. The daemon reads this key itself.
     pub cli_access: bool,
 }
 

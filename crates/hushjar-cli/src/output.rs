@@ -88,7 +88,7 @@ fn identity_name(item: &Item) -> Zeroizing<String> {
     Zeroizing::new(parts.join(" "))
 }
 
-/// What `hj get` prints by default: the password, a note's text, a card's
+/// What `huja get` prints by default: the password, a note's text, a card's
 /// number, an SSH key's private key, an identity's name.
 fn main_value(item: &Item) -> Result<Zeroizing<String>, Error> {
     Ok(Zeroizing::new(match item.kind {
@@ -181,7 +181,7 @@ pub fn field_value(item: &Item, name: &str) -> Result<Zeroizing<String>, Error> 
         .ok_or_else(|| Error::msg(format!("{} has no field '{name}'", item.name)))
 }
 
-/// `hj get`: the main value, one field, or everything.
+/// `huja get`: the main value, one field, or everything.
 pub fn write_item(
     out: &mut impl Write,
     item: &Item,
@@ -244,7 +244,7 @@ pub fn write_item(
     Ok(())
 }
 
-/// `hj get --raw`: the item's fields as a JSON object.
+/// `huja get --raw`: the item's fields as a JSON object.
 pub fn raw_json(item: &Item, folder: &str, account: &str) -> Value {
     let mut value = json!({
         "id": item.id,
