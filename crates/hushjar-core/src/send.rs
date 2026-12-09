@@ -19,7 +19,7 @@ use crate::vault::{UNREADABLE, VaultError, iso_in, number_or_string};
 /// Bitwarden clients' default: seven days.
 pub const DEFAULT_LIFETIME_SECS: i64 = 7 * 86_400;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum SendKind {
     Text,
     File,
@@ -46,7 +46,7 @@ impl SendKind {
 }
 
 /// A Send's 16 bytes of key material. `Debug` does not show them.
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct SendKey(Zeroizing<[u8; 16]>);
 
 impl fmt::Debug for SendKey {
@@ -76,7 +76,7 @@ impl SendKey {
 }
 
 /// The file of a file Send.
-#[derive(Clone, PartialEq, Eq, Zeroize)]
+#[derive(Clone, PartialEq, Eq, Zeroize, serde::Serialize, serde::Deserialize)]
 pub struct SendFile {
     #[zeroize(skip)]
     pub id: String,
@@ -90,7 +90,7 @@ pub struct SendFile {
 
 /// A decrypted Send. Named `SendEntry` so it never hides the standard
 /// `Send` marker trait where both are in scope.
-#[derive(Clone, PartialEq)]
+#[derive(Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct SendEntry {
     pub id: String,
     /// The public identifier used in the share link.
