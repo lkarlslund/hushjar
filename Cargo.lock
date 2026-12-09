@@ -2493,6 +2493,7 @@ dependencies = [
  "getrandom 0.4.3",
  "hushjar-agent",
  "hushjar-core",
+ "hushjar-daemon",
  "i-slint-backend-testing",
  "image",
  "ksni",
@@ -2557,6 +2558,19 @@ dependencies = [
  "ureq",
  "uuid",
  "winapi",
+ "zeroize",
+]
+
+[[package]]
+name = "hushjar-daemon"
+version = "0.1.0"
+dependencies = [
+ "getrandom 0.4.3",
+ "hushjar-core",
+ "serde",
+ "serde_json",
+ "ureq",
+ "uuid",
  "zeroize",
 ]
 

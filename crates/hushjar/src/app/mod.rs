@@ -23,6 +23,8 @@ use crate::prefs::{LockAction, Prefs};
 use crate::sshagent::{AskMode, Bridge, Prompt};
 use crate::tree::{self, GroupBy, Row};
 use crate::worker::{Command, Event, Worker};
+use hushjar_daemon::daemon::{Client, Message};
+use std::sync::mpsc::Receiver;
 mod dragdrop;
 mod edit;
 mod events;
@@ -169,6 +171,8 @@ struct SignIn {
 }
 
 pub struct State {
+    /// The connection to the daemon, which runs the account workers.
+    client: Client,
     store: Arc<Store>,
     accounts: Vec<AccountState>,
     sign_in: SignIn,
@@ -288,17 +292,45 @@ fn to_detail(field: &Field, view: bool) -> DetailField {
     }
 }
 
-fn emitter() -> impl Fn(String, Event) + Send + 'static {
-    move |id, event| {
-        let _ = slint::invoke_from_event_loop(move || {
-            CONTEXT.with(|c| {
-                if let Some((weak, st)) = &*c.borrow()
-                    && let Some(win) = weak.upgrade()
-                {
-                    handle_event(&win, st, &id, event);
+/// Hands the daemon's messages to the event loop, in order, until the
+/// connection closes.
+fn pump(messages: Receiver<Message>) {
+    std::thread::Builder::new()
+        .name("hushjar-daemon-messages".into())
+        .spawn(move || {
+            while let Ok(message) = messages.recv() {
+                let closing = matches!(message, Message::Closing);
+                let _ = slint::invoke_from_event_loop(move || {
+                    CONTEXT.with(|c| {
+                        if let Some((weak, st)) = &*c.borrow()
+                            && let Some(win) = weak.upgrade()
+                        {
+                            handle_message(&win, st, message);
+                        }
+                    });
+                });
+                if closing {
+                    break;
                 }
-            });
-        });
+            }
+        })
+        .expect("start the daemon message thread");
+}
+
+fn new_account(client: &Client, profile: Profile) -> AccountState {
+    AccountState {
+        view: Account::locked(&profile),
+        worker: Worker::account(client, &profile.id),
+        profile,
+        vault: None,
+        busy: false,
+        needs_sign_in: false,
+        two_factor: vec![],
+        synced_at: None,
+        note: String::new(),
+        unlock: UnlockOptions::default(),
+        policies: None,
+        live_problem: None,
     }
 }
 
@@ -380,28 +412,23 @@ impl State {
 }
 
 impl App {
-    pub fn new(store: Store) -> Result<Self, slint::PlatformError> {
+    /// Builds the window for the daemon connection `(client, messages)`.
+    /// The daemon's welcome names the accounts; their state follows as
+    /// events, handled once the event loop runs.
+    pub fn new(
+        store: Store,
+        (client, messages): (Client, Receiver<Message>),
+    ) -> Result<Self, Box<dyn std::error::Error>> {
         let window = AppWindow::new()?;
         let store = Arc::new(store);
-        let profiles = store.profiles();
-        let mut accounts = Vec::new();
-        for profile in profiles {
-            let worker = Worker::spawn(store.clone(), Some(profile.clone()), emitter());
-            accounts.push(AccountState {
-                view: Account::locked(&profile),
-                profile,
-                vault: None,
-                worker,
-                busy: false,
-                needs_sign_in: false,
-                two_factor: vec![],
-                synced_at: None,
-                note: String::new(),
-                unlock: UnlockOptions::default(),
-                policies: None,
-                live_problem: None,
-            });
-        }
+        let profiles = match messages.recv() {
+            Ok(Message::Welcome { accounts }) => accounts,
+            _ => return Err("the Hushjar daemon did not answer".into()),
+        };
+        let mut accounts: Vec<AccountState> = profiles
+            .into_iter()
+            .map(|profile| new_account(&client, profile))
+            .collect();
         let bridge = Arc::new(Bridge::new(|prompt| {
             let _ = slint::invoke_from_event_loop(move || {
                 CONTEXT.with(|c| {
@@ -423,6 +450,7 @@ impl App {
         let generator = Generator::from_settings(&store.read_settings());
         let state: Shared = Rc::new(RefCell::new(State {
             store,
+            client,
             accounts,
             sign_in: SignIn::default(),
             group_by: GroupBy::Folders,
@@ -533,6 +561,7 @@ impl App {
                 time_out_all(&w, &st);
             }
         });
+        pump(messages);
         Ok(Self {
             _timers: vec![ticker, access_timer(&app.window, &state)],
             ..app
@@ -695,6 +724,28 @@ fn add_blank_website(item: &mut Item) {
         && sec.fields.is_empty()
     {
         sec.fields.push(Field::url("https://"));
+    }
+}
+
+fn handle_message(win: &AppWindow, st: &Shared, message: Message) {
+    match message {
+        Message::Welcome { .. } => {}
+        Message::Event { account, event } => handle_event(win, st, &account, event),
+        Message::AccountAdded { profile } => {
+            {
+                let mut state = st.borrow_mut();
+                if state.account_index(&profile.id).is_some() {
+                    return;
+                }
+                let account = new_account(&state.client, *profile);
+                state.accounts.push(account);
+            }
+            refresh_tree(win, st);
+            update_tray_status(st);
+        }
+        Message::Closing => {
+            let _ = slint::quit_event_loop();
+        }
     }
 }
 

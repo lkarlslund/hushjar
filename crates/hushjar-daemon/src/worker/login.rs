@@ -613,7 +613,7 @@ mod interop {
 
     fn worker(store: Arc<Store>) -> (Worker, Receiver<Event>) {
         let (tx, rx) = channel();
-        let worker = Worker::spawn(store, None, move |_, event| {
+        let worker = Worker::spawn(store, None, move |_, _, event| {
             let _ = tx.send(event);
         });
         (worker, rx)
@@ -645,7 +645,7 @@ mod interop {
     }
 
     fn sign_in(worker: &Worker, server: &Server, email: &str, device: &Device) {
-        let _ = worker.tx.send(Command::SignIn(Box::new(SignInRequest {
+        worker.send(Command::SignIn(Box::new(SignInRequest {
             server: server.clone(),
             email: email.into(),
             password: Zeroizing::new(PASSWORD.into()),
@@ -679,7 +679,7 @@ mod interop {
 
         // A device the server has not seen is turned away, with a hint.
         let (d, d_events) = worker(store());
-        let _ = d.tx.send(Command::StartDeviceLogin {
+        d.send(Command::StartDeviceLogin {
             server: server.clone(),
             email: email.clone(),
             device: Some(Device::new()),
@@ -692,7 +692,7 @@ mod interop {
 
         // Log in with a device from the known device.
         let (c, c_events) = worker(store());
-        let _ = c.tx.send(Command::StartDeviceLogin {
+        c.send(Command::StartDeviceLogin {
             server: server.clone(),
             email: email.to_uppercase(),
             device: Some(known),
@@ -702,13 +702,13 @@ mod interop {
         }) else {
             unreachable!()
         };
-        let _ = c.tx.send(Command::PollDeviceLogin);
+        c.send(Command::PollDeviceLogin);
         wait(&c_events, "pending", |e| {
             matches!(e, Event::DeviceLoginWaiting)
         });
 
         // The approving side sees the same phrase.
-        let _ = a.tx.send(Command::CheckLoginRequests);
+        a.send(Command::CheckLoginRequests);
         let Event::LoginRequests { requests } = wait(&a_events, "requests", |e| {
             matches!(e, Event::LoginRequests { .. })
         }) else {
@@ -716,18 +716,18 @@ mod interop {
         };
         let (shown, request) = requests.into_iter().next().expect("a pending request");
         assert_eq!(shown, phrase);
-        let _ = a.tx.send(Command::AnswerLoginRequest {
+        a.send(Command::AnswerLoginRequest {
             request: Box::new(request),
             approve: true,
         });
         wait(&a_events, "answer", |e| {
             matches!(e, Event::LoginRequestAnswered { approved: true })
         });
-        let _ = c.tx.send(Command::PollDeviceLogin);
+        c.send(Command::PollDeviceLogin);
         wait(&c_events, "device sign-in", signed_in);
 
         // PIN unlock, stored and then held in memory.
-        let _ = a.tx.send(Command::SetPin {
+        a.send(Command::SetPin {
             pin: Zeroizing::new("2468".into()),
             persist: true,
         });
@@ -741,19 +741,19 @@ mod interop {
                 }
             )
         });
-        let _ = a.tx.send(Command::Lock);
+        a.send(Command::Lock);
         wait(&a_events, "lock", |e| matches!(e, Event::Locked));
-        let _ = a.tx.send(Command::UnlockWithPin {
+        a.send(Command::UnlockWithPin {
             pin: Zeroizing::new("0000".into()),
         });
         assert_eq!(failure(&a_events), wrong_pin_message(4));
-        let _ = a.tx.send(Command::UnlockWithPin {
+        a.send(Command::UnlockWithPin {
             pin: Zeroizing::new("2468".into()),
         });
         wait(&a_events, "PIN unlock", |e| {
             matches!(e, Event::Unlocked { .. })
         });
-        let _ = a.tx.send(Command::SetPin {
+        a.send(Command::SetPin {
             pin: Zeroizing::new("1357".into()),
             persist: false,
         });
@@ -767,15 +767,15 @@ mod interop {
                 }
             )
         });
-        let _ = a.tx.send(Command::Lock);
+        a.send(Command::Lock);
         wait(&a_events, "lock", |e| matches!(e, Event::Locked));
-        let _ = a.tx.send(Command::UnlockWithPin {
+        a.send(Command::UnlockWithPin {
             pin: Zeroizing::new("1357".into()),
         });
         wait(&a_events, "held PIN unlock", |e| {
             matches!(e, Event::Unlocked { .. })
         });
-        let _ = a.tx.send(Command::RemovePin);
+        a.send(Command::RemovePin);
         wait(&a_events, "no PIN", |e| {
             matches!(
                 e,

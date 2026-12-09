@@ -1,0 +1,24 @@
+[package]
+name = "hushjar-daemon"
+description = "Holds Hushjar's unlocked accounts and serves the app and the hj command"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+hushjar-core.workspace = true
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
+zeroize = "1.9.2"
+
+[dev-dependencies]
+getrandom = "0.4"
+# For the worker's tests against a Vaultwarden test server.
+ureq = { version = "3.5.2", features = ["json"] }
+uuid = { version = "1.29.3", features = ["v4"] }
+
+[lints]
+workspace = true

@@ -10,13 +10,11 @@ mod app;
 mod clipboard;
 mod desktop;
 mod dialogs;
-mod exchange;
 #[cfg(test)]
 mod layout_tests;
 #[cfg(test)]
 mod mock;
 mod model;
-mod pacing;
 mod platform;
 mod prefs;
 #[cfg(feature = "snapshot")]
@@ -24,6 +22,8 @@ mod snapshot;
 mod sshagent;
 mod tree;
 mod worker;
+
+use hushjar_daemon::exchange;
 
 /// The application ID: the Wayland app ID and X11 window class, matching
 /// the desktop entry and icon names in `packaging/linux`.
@@ -36,7 +36,8 @@ pub fn run(root: std::path::PathBuf) -> Result<(), Box<dyn std::error::Error>> {
     if let Some(keyring) = desktop::keyring::system() {
         store = store.with_keyring(keyring);
     }
-    let app = app::App::new(store)?;
+    let daemon = hushjar_daemon::daemon::Daemon::start(std::sync::Arc::new(store.clone()));
+    let app = app::App::new(store, daemon.connect())?;
 
     match std::env::var("HUSHJAR_COLOR_SCHEME").as_deref() {
         Ok("light") => app

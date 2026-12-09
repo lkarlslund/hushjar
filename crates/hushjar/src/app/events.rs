@@ -142,6 +142,27 @@ pub(super) fn handle_account_event(win: &AppWindow, st: &Shared, id: &str, event
             }
             toast(win, st, &message);
         }
+        Event::Refreshed { vault } => {
+            // Changed through another client (the hj command).
+            {
+                let mut state = st.borrow_mut();
+                let a = &mut state.accounts[index];
+                a.view = Account::from_vault(&a.profile, &vault);
+                a.vault = Some(vault);
+                if let Shown::Item { account, id } = state.shown.clone()
+                    && account == index
+                    && state.item(account, &id).is_none()
+                {
+                    state.shown = Shown::Nothing;
+                }
+            }
+            refresh_tree(win, st);
+            if !st.borrow().editing_shown() {
+                reselect_shown(win, st);
+                render(win, st);
+            }
+            update_sync_text(win, st);
+        }
         Event::Failed { message } | Event::SaveUncertain { message } => {
             {
                 let mut state = st.borrow_mut();
