@@ -19,7 +19,7 @@ use crate::{matching, output};
 const GUIDE: &str = include_str!("../../../docs/cli.md");
 
 pub const LOCKED: &str = "Hushjar is locked; run huja unlock";
-const SIGN_IN_AGAIN: &str = "sign in again in the Hushjar app";
+pub(crate) const SIGN_IN_AGAIN: &str = "sign in again: run huja login";
 
 /// Asks for a password without echo; the text is the prompt.
 pub type Prompt = fn(&str) -> std::io::Result<Zeroizing<String>>;
@@ -40,7 +40,7 @@ pub struct Ctx {
 }
 
 impl Ctx {
-    fn socket(&self) -> Result<&Path, Error> {
+    pub(crate) fn socket(&self) -> Result<&Path, Error> {
         self.location
             .as_ref()
             .map(|(_, socket)| socket.as_path())
@@ -201,12 +201,16 @@ pub fn run(ctx: &Ctx, cmd: &Cmd, out: &mut impl Write) -> Result<(), Error> {
         ),
         Cmd::Edit { needle, changes } => edit(ctx, out, needle, changes),
         Cmd::Remove { needle } => remove(ctx, needle),
+        Cmd::Account(cmd) => crate::accounts::run(ctx, cmd, out),
     }
 }
 
 /// The accounts `--account` names (by email, local ID or server name), or
 /// all of them.
-fn select(accounts: &[AccountInfo], spec: Option<&str>) -> Result<Vec<AccountInfo>, Error> {
+pub(crate) fn select(
+    accounts: &[AccountInfo],
+    spec: Option<&str>,
+) -> Result<Vec<AccountInfo>, Error> {
     let Some(spec) = spec else {
         return Ok(accounts.to_vec());
     };
@@ -225,7 +229,7 @@ fn select(accounts: &[AccountInfo], spec: Option<&str>) -> Result<Vec<AccountInf
     Ok(chosen)
 }
 
-fn describe(account: &AccountInfo) -> String {
+pub(crate) fn describe(account: &AccountInfo) -> String {
     format!(
         "{} ({})",
         account.profile.email, account.profile.server.name
@@ -285,7 +289,6 @@ fn unlocked(ctx: &Ctx) -> Result<(), Error> {
 /// asking.
 fn unlock_accounts(ctx: &Ctx, conn: &Conn, accounts: &[AccountInfo]) -> Result<(), Error> {
     for account in accounts.iter().filter(|a| !a.unlocked || a.asks) {
-        let id = &account.profile.id;
         let vouch = account.unlocked;
         let prompt = if vouch {
             format!(
@@ -306,33 +309,21 @@ fn unlock_accounts(ctx: &Ctx, conn: &Conn, accounts: &[AccountInfo]) -> Result<(
             if password.is_empty() {
                 return Err(Error::msg("no password given"));
             }
-            conn.command(
-                id,
-                if vouch {
-                    Command::VerifyPassword { password }
-                } else {
-                    Command::Unlock { password }
-                },
-            );
-            let unlocked = conn.wait(id, SLOW, "unlock", |event| match event {
-                Event::Unlocked { .. } | Event::PasswordVerified => Some(Ok(true)),
-                Event::PasswordRejected => {
-                    last = "wrong master password".into();
-                    Some(Ok(false))
+            match try_password(conn, account, password)? {
+                Tried::Unlocked => {
+                    done = true;
+                    break;
                 }
-                Event::Failed { message } => {
-                    last = message;
-                    Some(Ok(false))
+                Tried::Refused(message) => last = message,
+                Tried::NeedsSignIn {
+                    challenge,
+                    password,
+                } => {
+                    // A logged-out account: go on signing in on the terminal.
+                    crate::accounts::sign_in_again(ctx, conn, account, challenge, password)?;
+                    done = true;
+                    break;
                 }
-                Event::UnlockNeedsSignIn { .. } => Some(Err(Error::msg(format!(
-                    "{}: {SIGN_IN_AGAIN}",
-                    account.profile.email
-                )))),
-                _ => None,
-            })?;
-            if unlocked {
-                done = true;
-                break;
             }
             eprintln!("huja: {last}");
         }
@@ -346,10 +337,56 @@ fn unlock_accounts(ctx: &Ctx, conn: &Conn, accounts: &[AccountInfo]) -> Result<(
     Ok(())
 }
 
+/// How a master password did.
+pub(crate) enum Tried {
+    Unlocked,
+    /// Wrong, or failed for this reason.
+    Refused(String),
+    /// A logged-out account signed in online and needs a two-step login
+    /// (`challenge`) or a new-device code (`None`).
+    NeedsSignIn {
+        challenge: Option<Box<hushjar_core::api::TwoFactorChallenge>>,
+        password: Zeroizing<String>,
+    },
+}
+
+/// Unlocks an account with its master password, or, for an account the
+/// app unlocked and asks about, vouches for it.
+pub(crate) fn try_password(
+    conn: &Conn,
+    account: &AccountInfo,
+    password: Zeroizing<String>,
+) -> Result<Tried, Error> {
+    let id = &account.profile.id;
+    conn.command(
+        id,
+        if account.unlocked {
+            Command::VerifyPassword { password }
+        } else {
+            Command::Unlock { password }
+        },
+    );
+    conn.wait(id, SLOW, "unlock", |event| match event {
+        Event::Unlocked { .. } | Event::PasswordVerified => Some(Ok(Tried::Unlocked)),
+        Event::PasswordRejected => Some(Ok(Tried::Refused("wrong master password".into()))),
+        Event::Failed { message } => Some(Ok(Tried::Refused(message))),
+        Event::UnlockNeedsSignIn {
+            challenge,
+            password,
+        } => Some(Ok(Tried::NeedsSignIn {
+            challenge,
+            password,
+        })),
+        _ => None,
+    })
+}
+
 fn unlock(ctx: &Ctx) -> Result<(), Error> {
     let conn = Conn::open_or_start(ctx.socket()?)?;
     if conn.accounts.is_empty() {
-        return Err(Error::msg("no accounts; add one in the Hushjar app"));
+        return Err(Error::msg(
+            "no accounts; add one with huja login or in the Hushjar app",
+        ));
     }
     let chosen = select(&conn.accounts, ctx.account.as_deref())?;
     unlock_accounts(ctx, &conn, &chosen)
@@ -358,7 +395,7 @@ fn unlock(ctx: &Ctx) -> Result<(), Error> {
 /// A connection for a command that reads the vault, and the local IDs of
 /// the chosen accounts that are unlocked. Never asks for a password: with
 /// everything locked it fails, and the user runs `huja unlock`.
-fn reading(ctx: &Ctx) -> Result<(Conn, Vec<String>), Error> {
+pub(crate) fn reading(ctx: &Ctx) -> Result<(Conn, Vec<String>), Error> {
     let conn = Conn::open_or_start(ctx.socket()?)?;
     let ids: Vec<String> = select(&conn.accounts, ctx.account.as_deref())?
         .iter()
