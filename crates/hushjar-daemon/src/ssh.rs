@@ -12,7 +12,7 @@ use hushjar_core::vault::{ItemKind, Vault};
 /// How long a prompt waits for an answer before the request is refused.
 pub const PROMPT_TIMEOUT: Duration = Duration::from_secs(60);
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum AskMode {
     /// Never ask: any program of the user may use the key while its
     /// account is unlocked.

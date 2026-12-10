@@ -150,6 +150,22 @@ fn settings_changed(win: &AppWindow, st: &Shared) {
     refresh_tree(win, st);
 }
 
+/// Another client (`huja settings set`) changed the settings file through
+/// the daemon: read it again, so a later save here keeps the change.
+pub(super) fn reload_settings(win: &AppWindow, st: &Shared) {
+    {
+        let mut state = st.borrow_mut();
+        let settings = state.store.read_settings();
+        state.prefs = prefs::Prefs::from_settings(&settings);
+        state.ssh_settings = hushjar_daemon::ssh::key_settings(&settings);
+    }
+    apply_prefs(win, st);
+    render_ssh_settings(win, st);
+    if st.borrow().shown == Shown::Settings {
+        render_settings(win, st);
+    }
+}
+
 /// Puts the preferences into effect.
 pub(super) fn apply_prefs(win: &AppWindow, st: &Shared) {
     use slint::language::ColorScheme;
