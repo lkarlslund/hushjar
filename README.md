@@ -15,8 +15,9 @@ For Linux, Windows and macOS.
 
 - **A real desktop app.** Keyboard shortcuts, drag and drop and a tray icon,
   not a website in a window.
-- **Works offline.** It unlocks from an encrypted copy on your computer, and
-  changes you make offline sync when you're back online.
+- **Works offline.** It unlocks from an encrypted copy on your computer.
+  Changes go to the server as soon as you make them; changes made offline
+  go up when you're back online.
 - **All your accounts in one window.** bitwarden.com, bitwarden.eu and
   self-hosted Vaultwarden, side by side.
 - **A built-in SSH agent.** Use the SSH keys in your vault for `ssh` and `git`.

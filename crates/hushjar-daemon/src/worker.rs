@@ -8,7 +8,7 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::time::{Duration, Instant};
 
 use hushjar_core::api::{
-    AuthRequest, Device, SecondFactor, Server, TwoFactorChallenge, TwoFactorProvider,
+    ApiError, AuthRequest, Device, SecondFactor, Server, TwoFactorChallenge, TwoFactorProvider,
 };
 use hushjar_core::exchange::ExchangeError;
 use hushjar_core::exchange::export::Scope;
@@ -26,7 +26,7 @@ mod login;
 pub use login::{Second, SignInRequest};
 
 use crate::exchange::{ExportFormat, ExportScope};
-use crate::pacing::{Debounce, WATCH_EVERY, Watch};
+use crate::pacing::{Debounce, Push, WATCH_EVERY, Watch};
 
 /// How long the notification listener waits for the worker to hand over a
 /// fresh access token (the worker may be in the middle of a long sync).
@@ -422,6 +422,8 @@ fn start_listener(session: &Session, tx: &Sender<Envelope>) -> Listener {
 struct Live {
     listener: Option<Listener>,
     debounce: Debounce,
+    /// Uploading the changes made on this device.
+    push: Push,
     watch: Watch,
     watch_at: Option<Instant>,
 }
@@ -429,13 +431,17 @@ struct Live {
 impl Live {
     /// When the worker next has to wake up without a command.
     fn wake_in(&self, now: Instant) -> Duration {
-        [self.debounce.deadline(), self.watch_at]
-            .into_iter()
-            .flatten()
-            .min()
-            .map_or(Duration::from_secs(3600), |t| {
-                t.saturating_duration_since(now)
-            })
+        [
+            self.debounce.deadline(),
+            self.push.deadline(),
+            self.watch_at,
+        ]
+        .into_iter()
+        .flatten()
+        .min()
+        .map_or(Duration::from_secs(3600), |t| {
+            t.saturating_duration_since(now)
+        })
     }
 
     /// Makes the listener exist exactly while there is a session.
@@ -451,10 +457,12 @@ impl Live {
         }
     }
 
-    /// Drops the listener and any waiting sync.
+    /// Drops the listener and any waiting sync. Changes not yet uploaded
+    /// stay queued in the offline copy and go up at the next sync.
     fn stop(&mut self) {
         drop(self.listener.take());
         self.debounce.clear();
+        self.push.clear();
         self.watch_at = None;
     }
 
@@ -492,16 +500,18 @@ fn run(
     let mut live = Live {
         listener: None,
         debounce: Debounce::default(),
+        push: Push::default(),
         watch: Watch::default(),
         watch_at: None,
     };
 
-    // Brings an unlocked session online, signing in again with the password
-    // when the stored tokens no longer work.
-    let go_online =
-        |session: &mut Session, password: Option<&str>, emit: &dyn Fn(Event)| match session
-            .sync(&store)
-        {
+    // Reports a sync's outcome, signing in again with the password when the
+    // stored tokens no longer work.
+    let settle = |session: &mut Session,
+                  result: Result<(), SessionError>,
+                  password: Option<&str>,
+                  emit: &dyn Fn(Event)| {
+        match result {
             Ok(()) => synced(session, emit),
             Err(SessionError::SignInRequired) => {
                 match password.map(|p| session.reconnect(&store, p, None)) {
@@ -526,7 +536,13 @@ fn run(
                     message: describe(&e),
                 });
             }
-        };
+        }
+    };
+    // Brings an unlocked session online.
+    let go_online = |session: &mut Session, password: Option<&str>, emit: &dyn Fn(Event)| {
+        let result = session.sync(&store);
+        settle(session, result, password, emit);
+    };
 
     loop {
         live.follow(session.as_ref(), &tx);
@@ -549,6 +565,25 @@ fn run(
                         go_online(s, None, &emit);
                     }
                 }
+                if live.push.due(now) {
+                    match session.as_mut() {
+                        // Changes made here go up with a sync. Without a
+                        // connection they stay queued, shown as waiting,
+                        // and are tried again later without an error.
+                        Some(s) => match s.sync(&store) {
+                            Err(SessionError::Api(ApiError::Network(_))) => live.push.failed(now),
+                            result => {
+                                live.push.clear();
+                                settle(s, result, None, &emit);
+                            }
+                        },
+                        None => live.push.clear(),
+                    }
+                }
+                if session.as_ref().is_some_and(|s| s.pending_count() == 0) {
+                    // Another sync got there first.
+                    live.push.clear();
+                }
                 if let Some(problem) = live.look(now) {
                     emit(Event::LiveStatus { problem });
                 }
@@ -556,6 +591,25 @@ fn run(
             }
             Err(RecvTimeoutError::Disconnected) => return,
         };
+        let local_change = matches!(
+            command,
+            Command::Save(_)
+                | Command::Trash(_)
+                | Command::Restore(_)
+                | Command::Delete(_)
+                | Command::CreateFolder(_)
+                | Command::Import { .. }
+                | Command::Archive(_)
+                | Command::Unarchive(_)
+                | Command::RemovePasskey { .. }
+                | Command::MoveToOrganization { .. }
+                | Command::SetCollections { .. }
+                | Command::RenameFolder { .. }
+                | Command::RenameFolderTree { .. }
+                | Command::DeleteFolder(_)
+                | Command::AddAttachment { .. }
+                | Command::DeleteAttachment { .. }
+        );
         match command {
             Command::SignIn(request) => {
                 let done = login::sign_in(&store, *request, &mut profile, &mut session, &emit);
@@ -880,6 +934,9 @@ fn run(
                     );
                 }
             }
+        }
+        if local_change && session.as_ref().is_some_and(|s| s.pending_count() > 0) {
+            live.push.changed(Instant::now());
         }
     }
 }

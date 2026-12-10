@@ -47,6 +47,9 @@ they never ask.
   programs can read them.
 - **Nothing asks to confirm**, except `purge`, which needs `--yes`: it
   deletes for good.
+- **No `sync` needed after a change.** A change goes to the server by
+  itself within a second or two. Without a connection it is kept and sent
+  once the server can be reached again; the command still succeeds.
 - **Pick items by ID** once you know it (`huja list --fields id,name`): names
   can repeat, IDs cannot.
 - **Several accounts:** narrow every command with `--account EMAIL`.

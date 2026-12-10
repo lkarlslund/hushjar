@@ -800,4 +800,43 @@ mod interop {
             )
         });
     }
+
+    #[test]
+    fn a_change_goes_up_without_a_sync_being_asked_for() {
+        let Some(base) = server() else { return };
+        let email = format!("app-push-{}@example.invalid", random_hex());
+        register(&base, &email);
+        let server = Server::parse(&base).unwrap();
+        let (a, a_events) = worker(store());
+        sign_in(&a, &server, &email, &Device::new());
+        wait(&a_events, "sign-in", signed_in);
+
+        let mut item =
+            hushjar_core::vault::Item::new(hushjar_core::vault::ItemKind::Login, None, None);
+        item.name = "Pushed at once".into();
+        a.send(Command::Save(Box::new(item)));
+        let Event::Saved { vault, .. } =
+            wait(&a_events, "save", |e| matches!(e, Event::Saved { .. }))
+        else {
+            unreachable!()
+        };
+        assert_eq!(vault.pending_changes, 1);
+        // No Sync is sent: the worker uploads the change by itself.
+        let started = std::time::Instant::now();
+        let Event::Synced { vault, .. } =
+            wait(&a_events, "upload", |e| matches!(e, Event::Synced { .. }))
+        else {
+            unreachable!()
+        };
+        assert!(started.elapsed() < Duration::from_secs(10));
+        assert_eq!(vault.pending_changes, 0);
+
+        // Another device sees it.
+        let (b, b_events) = worker(store());
+        sign_in(&b, &server, &email, &Device::new());
+        let Event::SignedIn { vault, .. } = wait(&b_events, "second sign-in", signed_in) else {
+            unreachable!()
+        };
+        assert!(vault.items.iter().any(|i| i.name == "Pushed at once"));
+    }
 }

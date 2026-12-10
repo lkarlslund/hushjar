@@ -189,6 +189,22 @@ When a client's sign-in worker signs in, it becomes the account's worker
 and the other subscribers get `AccountAdded`, followed by the account's
 state.
 
+## Syncing
+
+A change made on this computer, in the app or with `huja`, is written to
+the account's offline copy at once and goes to the server with a sync a
+moment later (0.3 seconds after the last of a burst of changes, at most 2
+seconds after the first), without anyone asking for a sync. When the server
+cannot be reached the changes stay queued and the app shows them as
+waiting; the worker tries again after 15 seconds, then waits twice as long
+each time, up to 5 minutes, and says nothing about these failures. Any
+other sync (a manual one, or one after the server announced a change) sends
+them too. Locking stops the retries; the queued changes go up at the next
+unlock.
+
+The server's announcements of changes made elsewhere start a sync once the
+server has been quiet for 2 seconds (at most 10 seconds after the first).
+
 ## Locking
 
 With the app connected, the app locks: it knows when the user is active,

@@ -43,6 +43,60 @@ impl Debounce {
     }
 }
 
+/// How long after a local change its upload starts, so a burst of changes
+/// (a script adding items) goes up in one sync.
+pub const PUSH_QUIET: Duration = Duration::from_millis(300);
+/// The longest a burst of local changes can delay their upload.
+pub const PUSH_LONGEST: Duration = Duration::from_secs(2);
+/// The wait after the first upload that could not reach the server; it
+/// doubles with each failure, up to [`RETRY_LONGEST`].
+pub const RETRY_FIRST: Duration = Duration::from_secs(15);
+pub const RETRY_LONGEST: Duration = Duration::from_secs(5 * 60);
+
+/// When to upload changes made on this device: right after they are made,
+/// and again later while the server cannot be reached.
+#[derive(Debug, Default)]
+pub struct Push {
+    first: Option<Instant>,
+    deadline: Option<Instant>,
+    retry: Option<Duration>,
+}
+
+impl Push {
+    /// A change was made at `now`: upload it shortly, also when a retry was
+    /// waiting.
+    pub fn changed(&mut self, now: Instant) {
+        let first = *self.first.get_or_insert(now);
+        self.deadline = Some((now + PUSH_QUIET).min(first + PUSH_LONGEST));
+        self.retry = None;
+    }
+
+    /// The upload at `now` could not reach the server: try again later.
+    pub fn failed(&mut self, now: Instant) {
+        let wait = self
+            .retry
+            .map_or(RETRY_FIRST, |w| (w * 2).min(RETRY_LONGEST));
+        self.first = None;
+        self.retry = Some(wait);
+        self.deadline = Some(now + wait);
+    }
+
+    /// When the upload is due, if one is waiting.
+    pub fn deadline(&self) -> Option<Instant> {
+        self.deadline
+    }
+
+    /// True once the upload is due. Call [`Push::clear`] or
+    /// [`Push::failed`] after it.
+    pub fn due(&self, now: Instant) -> bool {
+        self.deadline.is_some_and(|d| now >= d)
+    }
+
+    pub fn clear(&mut self) {
+        *self = Self::default();
+    }
+}
+
 /// Decides when a failing notification connection is reported: only after
 /// several looks in a row found it down with a reason, and again when it
 /// comes back. A single dropped connection that reconnects stays unseen.
@@ -116,6 +170,43 @@ mod tests {
         assert_eq!(d.deadline(), None);
         d.note(t + secs(60));
         assert_eq!(d.deadline(), Some(t + secs(60) + QUIET));
+    }
+
+    #[test]
+    fn a_change_goes_up_at_once_and_a_burst_together() {
+        let t = Instant::now();
+        let mut p = Push::default();
+        assert_eq!(p.deadline(), None);
+        p.changed(t);
+        assert_eq!(p.deadline(), Some(t + PUSH_QUIET));
+        assert!(!p.due(t));
+        assert!(p.due(t + PUSH_QUIET));
+        for i in 0..50 {
+            p.changed(t + Duration::from_millis(100 * i));
+        }
+        assert_eq!(p.deadline(), Some(t + PUSH_LONGEST));
+    }
+
+    #[test]
+    fn an_unreachable_server_is_tried_again_less_and_less_often() {
+        let t = Instant::now();
+        let mut p = Push::default();
+        p.changed(t);
+        p.failed(t);
+        assert_eq!(p.deadline(), Some(t + RETRY_FIRST));
+        p.failed(t);
+        assert_eq!(p.deadline(), Some(t + RETRY_FIRST * 2));
+        for _ in 0..20 {
+            p.failed(t);
+        }
+        assert_eq!(p.deadline(), Some(t + RETRY_LONGEST));
+        // A new change does not wait for the retry.
+        p.changed(t + secs(1));
+        assert_eq!(p.deadline(), Some(t + secs(1) + PUSH_QUIET));
+        p.failed(t + secs(1));
+        assert_eq!(p.deadline(), Some(t + secs(1) + RETRY_FIRST));
+        p.clear();
+        assert_eq!(p.deadline(), None);
     }
 
     #[test]
