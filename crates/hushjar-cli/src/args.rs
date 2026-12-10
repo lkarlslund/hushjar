@@ -2,6 +2,7 @@
 //! options. `--account A` is accepted before or after the command.
 
 use crate::Error;
+use crate::files::{self, FilesCmd};
 
 /// A column of `huja list` and `huja search`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -126,6 +127,8 @@ pub enum Cmd {
     Remove {
         needle: Needle,
     },
+    /// Attachments, export and import, Sends.
+    Files(FilesCmd),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -162,6 +165,25 @@ Commands:
                               change an item; --uri replaces all its URIs
   remove NEEDLE [USER] [--folder F]
                               move an item to the trash
+  attachments NEEDLE [USER]   list an item's attachments (ID, name, size)
+  attachment get NEEDLE [USER] ATTACHMENT [--output PATH|-]
+                              save an attachment (to standard output by default)
+  attachment add NEEDLE [USER] FILE
+  attachment remove NEEDLE [USER] ATTACHMENT
+  export [--format json|csv|encrypted-json|protected-json] [--scope personal|ORG]
+      [--output PATH|-] --password-stdin
+                              export the vault; stdin: the master password,
+                              then the file password for protected-json
+  import FILE|- [--format F] [--folder NAME|--no-folder] [--password-stdin]
+                              import items (formats: huja usage)
+  sends                       list the Sends
+  send add (--text-stdin --name N | --file PATH) [SEND OPTIONS]
+                              make a Send and print its link
+  send edit SEND [SEND OPTIONS] [--text-stdin] [--show-text] [--show-email]
+      [--enable] [--remove-password]
+                              change a Send and print its link
+  send remove SEND            delete a Send
+  send link SEND              print a Send's link
   stop-agent                  stop the Hushjar daemon
   daemon                      run the daemon in the foreground
   help, --help                show this text
@@ -176,26 +198,31 @@ PASSWORD, for add and edit, is one of:
   --generate [--length N] [--no-symbols] [--only-numbers] [--nonconfusables]
       [--diceware]            make a new one, as generate does, and print it
 
+SEND OPTIONS: --name N, --notes TEXT, --max-access N, --expires DAYS|12h|never,
+  --delete-after DAYS|12h (7 days by default), --hide-text, --hide-email,
+  --disable, --password-stdin (the access password)
+
 NEEDLE is an item's ID, its name, or an address whose host matches a URI.
+ATTACHMENT and SEND are an ID or a name.
 ";
 
 /// The options a command takes: those with a value and plain flags.
-struct Spec {
-    values: &'static [&'static str],
-    flags: &'static [&'static str],
+pub(crate) struct Spec {
+    pub(crate) values: &'static [&'static str],
+    pub(crate) flags: &'static [&'static str],
     /// Smallest and largest number of plain arguments.
-    args: (usize, usize),
+    pub(crate) args: (usize, usize),
 }
 
 #[derive(Default)]
-struct Parsed {
-    args: Vec<String>,
+pub(crate) struct Parsed {
+    pub(crate) args: Vec<String>,
     values: Vec<(&'static str, String)>,
     flags: Vec<&'static str>,
 }
 
 impl Parsed {
-    fn value(&self, name: &str) -> Option<String> {
+    pub(crate) fn value(&self, name: &str) -> Option<String> {
         self.values
             .iter()
             .rev()
@@ -211,7 +238,7 @@ impl Parsed {
             .collect()
     }
 
-    fn flag(&self, name: &str) -> bool {
+    pub(crate) fn flag(&self, name: &str) -> bool {
         self.flags.contains(&name)
     }
 
@@ -301,7 +328,7 @@ fn canonical(command: &str) -> &str {
     }
 }
 
-fn parse_options(
+pub(crate) fn parse_options(
     command: &str,
     spec: &Spec,
     tokens: &[String],
@@ -453,6 +480,9 @@ pub fn parse(tokens: &[String]) -> Result<Args, Error> {
         });
     };
     let command = canonical(&command).to_string();
+    if let Some(cmd) = files::parse(&command, rest, &mut account)? {
+        return Ok(Args { account, cmd });
+    }
     let Some(spec) = spec(&command) else {
         return Err(Error::msg(format!(
             "unknown command '{command}'; see huja help"

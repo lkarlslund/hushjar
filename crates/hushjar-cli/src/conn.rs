@@ -22,7 +22,7 @@ use crate::Error;
 /// How long an unlock, sync, save or trash may take.
 pub const SLOW: Duration = Duration::from_secs(60);
 /// How long a question the daemon answers from memory may take.
-const QUICK: Duration = Duration::from_secs(15);
+pub(crate) const QUICK: Duration = Duration::from_secs(15);
 /// How long a new daemon has to start listening.
 const STARTUP: Duration = Duration::from_secs(5);
 
@@ -184,7 +184,7 @@ impl Conn {
     /// The next message, within `deadline`. Ending messages become errors.
     /// The next message before `deadline`. While the app asks the user
     /// about this client's request, the deadline waits for the answer.
-    fn next(&self, deadline: &mut Instant, what: &str) -> Result<Message, Error> {
+    pub(crate) fn next(&self, deadline: &mut Instant, what: &str) -> Result<Message, Error> {
         let left = deadline.saturating_duration_since(Instant::now());
         match self.messages.recv_timeout(left) {
             Ok(Message::Asking) => {

@@ -19,7 +19,7 @@ use crate::{matching, output};
 const GUIDE: &str = include_str!("../../../docs/cli.md");
 
 pub const LOCKED: &str = "Hushjar is locked; run huja unlock";
-const SIGN_IN_AGAIN: &str = "sign in again in the Hushjar app";
+pub(crate) const SIGN_IN_AGAIN: &str = "sign in again in the Hushjar app";
 
 /// Asks for a password without echo; the text is the prompt.
 pub type Prompt = fn(&str) -> std::io::Result<Zeroizing<String>>;
@@ -40,7 +40,7 @@ pub struct Ctx {
 }
 
 impl Ctx {
-    fn socket(&self) -> Result<&Path, Error> {
+    pub(crate) fn socket(&self) -> Result<&Path, Error> {
         self.location
             .as_ref()
             .map(|(_, socket)| socket.as_path())
@@ -201,6 +201,7 @@ pub fn run(ctx: &Ctx, cmd: &Cmd, out: &mut impl Write) -> Result<(), Error> {
         ),
         Cmd::Edit { needle, changes } => edit(ctx, out, needle, changes),
         Cmd::Remove { needle } => remove(ctx, needle),
+        Cmd::Files(cmd) => crate::files::run(ctx, cmd, out),
     }
 }
 
@@ -358,7 +359,7 @@ fn unlock(ctx: &Ctx) -> Result<(), Error> {
 /// A connection for a command that reads the vault, and the local IDs of
 /// the chosen accounts that are unlocked. Never asks for a password: with
 /// everything locked it fails, and the user runs `huja unlock`.
-fn reading(ctx: &Ctx) -> Result<(Conn, Vec<String>), Error> {
+pub(crate) fn reading(ctx: &Ctx) -> Result<(Conn, Vec<String>), Error> {
     let conn = Conn::open_or_start(ctx.socket()?)?;
     let ids: Vec<String> = select(&conn.accounts, ctx.account.as_deref())?
         .iter()
@@ -372,7 +373,7 @@ fn reading(ctx: &Ctx) -> Result<(Conn, Vec<String>), Error> {
 }
 
 /// The one item `needle` means.
-fn pick(ctx: &Ctx, needle: &Needle) -> Result<(Conn, ItemSummary), Error> {
+pub(crate) fn pick(ctx: &Ctx, needle: &Needle) -> Result<(Conn, ItemSummary), Error> {
     let (conn, open) = reading(ctx)?;
     let (mut items, _) = conn.list()?;
     items.retain(|i| open.contains(&i.account));

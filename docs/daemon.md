@@ -72,6 +72,8 @@ Requests (`hushjar_daemon::daemon::Request`):
 | `Show` | the subscribed app shows its window |
 | `List` | `Items`: items (no secrets) and folders of the unlocked accounts |
 | `Get { account, id }` | `Item`: one item with its secrets |
+| `Sends` | `Sends`: the Sends of the unlocked accounts, without text, notes or keys |
+| `GetSend { account, id }` | `Send`: one Send with its text and key |
 | `Shutdown` | `Closing` to every client; the daemon stops |
 
 | `ReloadSettings` | the SSH agent reads its settings again |
@@ -87,12 +89,15 @@ user's answer gets `Asking`.
 
 Clients that did not subscribe are the command line. With command-line
 access off (Settings › Desktop, the `cli_access` preference; on by
-default), `List`, `Get` and item changes (save, trash, restore, delete,
-new folder) are turned down.
+default), `List`, `Get`, `Sends`, `GetSend`, item changes (save, trash,
+restore, delete, new folder) and the commands for attachments (save,
+attach, delete), exports, imports (parsing the file too: it may be
+encrypted with the account's key) and Sends (save, create with a file,
+delete) are turned down.
 
 With it on, "Ask before huja uses an item" (`cli_ask`: `always` = never
-ask, the default; `first`; `every`) decides whether `Get` and item changes
-wait for the user's OK in the app. The question names the item, the
+ask, the default; `first`; `every`) decides whether `Get`, `GetSend`,
+item changes and those commands wait for the user's OK in the app. The question names the item, the
 account and the program that asked, with what started it. "First time"
 remembers each item until its account locks. Without an app, a request
 that needs asking is turned down.
@@ -101,7 +106,21 @@ Typing the master password into `huja` vouches for the account: once
 `huja` has unlocked it, or checked the password of an account the app had
 unlocked (`huja unlock` does this when the account asks), the command line
 uses it without asking until it locks. So `huja` works entirely over SSH,
-without the app. `List` never asks: it has no secrets.
+without the app. `List` and `Sends` never ask: they have no secrets.
+
+Some requests from the command line are turned down whatever the
+settings:
+
+- **An export** goes ahead only when the same connection checked the
+  account's master password (`VerifyPassword`) in the two minutes before,
+  as the app asks for it before exporting; each check allows one export,
+  and locking forgets it. An export of the personal vault is refused when
+  an organisation's policy forbids it.
+- **Saving a Send** is refused when a policy forbids Sends, or forbids
+  hiding the email and the Send hides it.
+
+`VerifyPassword` passes the gate unasked: typing the master password is
+what vouches.
 
 ## Who hears what
 

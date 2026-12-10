@@ -991,7 +991,7 @@ fn export_text(
 ) -> Result<Zeroizing<String>, ExchangeError> {
     let scope = match scope {
         ExportScope::Personal => Scope::Personal,
-        ExportScope::Organization(id) => Scope::Organization(id),
+        ExportScope::Organization(id) => Scope::Organization(organization_id(session, id)),
     };
     match format {
         ExportFormat::Json => session.export_json(scope),
@@ -1000,6 +1000,23 @@ fn export_text(
             session.export_password_protected_json(scope, password.unwrap_or_default())
         }
         ExportFormat::Csv => session.export_csv(scope),
+    }
+}
+
+/// The ID of the organisation `wanted` names: its ID, or else the name of
+/// exactly one of the account's organisations (as `huja export --scope`
+/// gives it). Anything else is passed on, to fail as unknown.
+fn organization_id<'a>(session: &'a Session, wanted: &'a str) -> &'a str {
+    let organizations = &session.vault.organizations;
+    if organizations.iter().any(|o| o.id == wanted) {
+        return wanted;
+    }
+    let mut named = organizations
+        .iter()
+        .filter(|o| o.name.eq_ignore_ascii_case(wanted));
+    match (named.next(), named.next()) {
+        (Some(one), None) => &one.id,
+        _ => wanted,
     }
 }
 

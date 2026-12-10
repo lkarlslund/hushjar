@@ -5,6 +5,7 @@
 mod args;
 mod commands;
 mod conn;
+mod files;
 mod matching;
 mod output;
 

@@ -30,7 +30,7 @@ pub fn account_name<'a>(accounts: &'a [AccountInfo], id: &'a str) -> &'a str {
 }
 
 /// A value on one tab-separated line: tabs and line breaks become spaces.
-fn cell(value: &str) -> String {
+pub(crate) fn cell(value: &str) -> String {
     value.replace(['\t', '\n', '\r'], " ")
 }
 

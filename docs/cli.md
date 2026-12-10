@@ -17,9 +17,11 @@ person runs it.
 - **Exit codes:** 0 on success, 1 on any failure. A failure prints one
   message on standard error, starting with `huja: `.
 - **Secrets go to standard output only.** `get` prints just the value with
-  a line break, so `$(huja get …)` gives the password.
+  a line break, so `$(huja get …)` gives the password. A Send's link holds
+  its key: treat it as a secret.
 - **The app may ask.** When "Ask before huja uses an item" is on, `get`,
-  `code`, `history`, `add`, `edit` and `remove` wait for the user's OK in
+  `code`, `history`, `add`, `edit`, `remove`, the attachment commands,
+  `import`, `send add|edit|remove|link` wait for the user's OK in
   Hushjar's window. `huja` prints
   `huja: waiting for your OK in Hushjar's window` on standard error and
   waits up to about 75 seconds. A refusal fails with
@@ -28,6 +30,8 @@ person runs it.
 - **Pick items by ID** once you know it (`huja list --fields id,name`): names
   can repeat, IDs cannot.
 - **Several accounts:** narrow every command with `--account EMAIL`.
+- **Exports need the master password,** as in the app: an agent cannot
+  export unless the user gives it the password. Never ask for it yourself.
 
 ## Picking an item
 
@@ -132,6 +136,87 @@ items other than logins only `--name` and `--notes` apply. A changed
 password goes into the item's password history. `add` needs one unlocked
 account (or `--account`), and `--folder` must name an existing folder.
 
+### Attachments
+
+| Command | Does |
+|---|---|
+| `attachments NEEDLE [USER] [--folder F]` | prints `ID<TAB>NAME<TAB>SIZE` per attachment (SIZE: bytes stored on the server, a little more than the file) |
+| `attachment get NEEDLE [USER] ATTACHMENT [--folder F] [--output PATH\|-]` | writes the attachment to PATH, or to standard output without `--output` or with `-` |
+| `attachment add NEEDLE [USER] FILE [--folder F]` | attaches FILE, under its own name |
+| `attachment remove NEEDLE [USER] ATTACHMENT [--folder F]` | deletes the attachment |
+
+ATTACHMENT is an attachment's ID or name; names can repeat, IDs cannot.
+Files are written readable by their owner only.
+
+### Export and import
+
+| Command | Does |
+|---|---|
+| `export [--format F] [--scope S] [--output PATH\|-] --password-stdin` | exports the account's vault; prints the path written |
+| `import FILE\|- [--format F] [--folder NAME \| --no-folder] [--password-stdin]` | imports the items of a file; prints what it did |
+
+`export` needs the master password as the first line of standard input
+(`--password-stdin`), as the app asks for it: the file may hold every
+password readable by anyone. `--format`:
+
+- `json` (the default) and `csv`: unencrypted. CSV leaves out cards,
+  identities and SSH keys.
+- `encrypted-json`: encrypted with the account's key; only this account can
+  import it.
+- `protected-json`: encrypted with a file password, given as the second
+  line of standard input.
+
+`--scope personal` (the default) exports the personal vault; `--scope ORG`
+an organisation's items, by its name or ID. Without `--output` the file is
+`hushjar-export-DATE.json` (or `.csv`) in the current folder; `-` writes to
+standard output. Files are written readable by their owner only. An
+organisation's policy can forbid exporting the personal vault.
+
+`import` reads FILE (`-`: standard input, at most 64 MB) and finds its
+format by itself, or takes `--format`: `bitwarden-json` (or `json`;
+unencrypted, account-encrypted from the same account, or password-protected),
+`bitwarden-csv` (or `csv`), `chrome-csv` (Chrome, Chromium, Edge),
+`firefox-csv`, `safari-csv`, `keepassxc-csv`, `lastpass-csv`,
+`1password-csv` (logins and notes; other types become notes). A
+password-protected file takes its password from `--password-stdin`. Items
+keep the file's folders, created when missing (folders of the same name
+are reused); `--folder NAME` puts all of them into one folder, `--no-folder`
+into none. It prints, for example,
+`Imported 9 items, and created 4 folders.`, and says how many entries of
+types Hushjar cannot make were left out.
+
+### Sends
+
+| Command | Does |
+|---|---|
+| `sends` | one line per Send (below) |
+| `send add --text-stdin --name N [OPTION]..` | shares the text on standard input; prints the link |
+| `send add --file PATH [--name N] [OPTION]..` | shares a file (named after it by default); prints the link |
+| `send edit SEND [OPTION].. [--text-stdin] [--show-text] [--show-email] [--enable] [--remove-password]` | changes what is given; prints the link |
+| `send remove SEND` | deletes the Send |
+| `send link SEND` | prints the link |
+
+SEND is a Send's ID or name. OPTIONs: `--name N`, `--notes TEXT`,
+`--max-access N` (views; `none` in `edit` for no limit), `--expires TIME`
+(the link stops working; `never`, the default), `--delete-after TIME`
+(the server deletes the Send; 7 days by default), `--hide-text` (the
+recipient clicks to see the text), `--hide-email` (hide your email from
+the recipient), `--disable` (nobody can open it), `--password-stdin` (an
+access password, from the first line of standard input). TIME is days
+(`7`, `7d`) or hours (`12h`), at most 31 days. `--text-stdin` and
+`--password-stdin` cannot both read standard input: set the password with
+`send edit` afterwards. The text is all of standard input, less one line
+break at its end.
+
+`sends` prints `ID TYPE NAME VIEWS DELETION EXPIRATION FLAGS ACCOUNT`,
+separated by tabs: TYPE is `text` or `file`, VIEWS `3` or `3/10` (with a
+limit), the dates as the server gives them (EXPIRATION `never` without
+one), FLAGS `disabled`, `password` and `hide-email` separated by commas
+(`-` for none). The link holds the Send's key, so anyone who has it can
+open the Send: it goes to standard output only. An organisation's policy
+can forbid Sends, or hiding the email. Files of up to 60 MB can be sent
+from `huja`.
+
 ## Examples
 
 ```sh
@@ -148,4 +233,15 @@ huja add "Staging DB" deploy --folder Work --notes "rotated monthly" --generate 
 huja edit "Staging DB" --generate --no-symbols   # prints the new password
 huja edit Router --uri http://192.168.1.2 --notes ""
 huja remove Router
+
+huja attachment add Router ./router-backup.cfg
+huja attachments Router                          # ID, name, size
+huja attachment get Router router-backup.cfg > restored.cfg
+printf '%s\n' "$MASTER" | huja export --format csv --output vault.csv --password-stdin
+printf '%s\n%s\n' "$MASTER" "$FILE_PASSWORD" | huja export --format protected-json --password-stdin
+huja import chrome-passwords.csv --folder "From Chrome"
+printf 'Guest network: honeycomb\n' | huja send add --text-stdin --name Wi-Fi --max-access 3 --expires 1
+huja send add --file ./invoice.pdf --delete-after 12h   # prints the link
+huja sends
+huja send remove Wi-Fi
 ```

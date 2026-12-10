@@ -22,6 +22,10 @@ use serde::{Deserialize, Serialize};
 use crate::ssh::{self, AskMode, Bridge, Prompt, Status as SshStatus};
 use crate::worker::{Command, Event, Origin, Second, Worker};
 
+mod files;
+
+pub use files::SendSummary;
+
 /// The daemon's number for a connected client.
 pub type ClientId = u64;
 
@@ -48,6 +52,12 @@ pub enum Request {
     /// Asks for one item. Answered with [`Message::Item`] or
     /// [`Message::Denied`].
     Get { account: String, id: String },
+    /// Lists the Sends of the unlocked accounts, without their text or
+    /// keys. Answered with [`Message::Sends`] or [`Message::Denied`].
+    Sends,
+    /// Asks for one Send, key and text included. Answered with
+    /// [`Message::Send`] or [`Message::Denied`].
+    GetSend { account: String, id: String },
     /// The settings file changed: the SSH agent's switch, default and
     /// per-key settings are read again.
     ReloadSettings,
@@ -143,6 +153,13 @@ pub enum Message {
     },
     /// The answer to [`Request::Get`].
     Item { account: String, item: Box<Item> },
+    /// The answer to [`Request::Sends`].
+    Sends { sends: Vec<SendSummary> },
+    /// The answer to [`Request::GetSend`].
+    Send {
+        account: String,
+        send: Box<hushjar_core::send::SendEntry>,
+    },
     /// A request this client may not make, or that cannot be answered now.
     Denied { message: String },
     /// The SSH agent's state, sent to subscribers when it changes.
@@ -491,6 +508,9 @@ struct Dispatcher {
     /// time"; and the mode they were allowed under.
     cli_allowed: HashSet<(String, String)>,
     cli_mode: AskMode,
+    /// When a command-line client last typed an account's master password,
+    /// for the export it asked it for.
+    export_verified: HashMap<(ClientId, String), Instant>,
     /// How many apps are subscribed, for [`Daemon::app_running`].
     apps: Arc<AtomicUsize>,
 }
@@ -543,6 +563,7 @@ impl Dispatcher {
         self.apps.store(self.subscribers.len(), Ordering::SeqCst);
         self.key_cancels.remove(&client);
         self.pids.remove(&client);
+        self.forget_password_typed(Some(client), None);
         // Nobody is left to answer; and nobody waits for what this client
         // asked.
         let gone: Vec<u64> = self
@@ -657,23 +678,35 @@ impl Dispatcher {
     fn check_command_line(&mut self, client: ClientId, request: Request) -> Option<Request> {
         let app = self.subscribers.contains(&client);
         let key = match &request {
-            Request::List if !command_line_allowed(&self.store) => {
+            Request::List | Request::Sends if !command_line_allowed(&self.store) => {
                 self.deny(client, &request, CLI_OFF);
                 return None;
             }
-            Request::Get { account, id } => (account.clone(), id.clone()),
+            Request::Get { account, id } | Request::GetSend { account, id } => {
+                (account.clone(), id.clone())
+            }
             Request::Account { account, command } if !app => match command {
                 Command::Save(item) => (account.clone(), item.id.clone()),
                 Command::Trash(id) | Command::Restore(id) | Command::Delete(id) => {
                     (account.clone(), id.clone())
                 }
                 Command::CreateFolder(_) => (account.clone(), String::new()),
-                _ => return Some(request),
+                command => match files::gate_key(command) {
+                    Some(id) => (account.clone(), id),
+                    None => return Some(request),
+                },
             },
             _ => return Some(request),
         };
         if !command_line_allowed(&self.store) {
             self.deny(client, &request, CLI_OFF);
+            return None;
+        }
+        if let Request::Account { account, command } = &request
+            && !app
+            && let Some(refusal) = self.refuse_files(client, account, command)
+        {
+            self.deny(client, &request, refusal);
             return None;
         }
         let mode = command_line_asks(&self.store);
@@ -724,6 +757,7 @@ impl Dispatcher {
         };
         let (account, what) = match request {
             Request::Get { account, id } => (account, format!("read {}", name(account, id))),
+            Request::GetSend { account, id } => (account, self.describe_get_send(account, id)),
             Request::Account { account, command } => {
                 let what = match command {
                     Command::Save(item) if name(account, &item.id) == "an item" => {
@@ -736,7 +770,9 @@ impl Dispatcher {
                     Command::CreateFolder(folder) => {
                         format!("create the folder \u{201c}{folder}\u{201d}")
                     }
-                    _ => "use the vault".into(),
+                    command => self
+                        .describe_files(account, command)
+                        .unwrap_or_else(|| "use the vault".into()),
                 };
                 (account, what)
             }
@@ -937,6 +973,20 @@ impl Dispatcher {
                 };
                 self.send(client, message);
             }
+            Request::Sends => {
+                let sends = self.list_sends();
+                self.send(client, Message::Sends { sends });
+            }
+            Request::GetSend { account, id } => {
+                let message = match self.get_send(&account, &id) {
+                    Ok(send) => Message::Send {
+                        account,
+                        send: Box::new(send),
+                    },
+                    Err(message) => Message::Denied { message },
+                };
+                self.send(client, message);
+            }
             Request::Shutdown => return false,
         }
         true
@@ -1009,15 +1059,20 @@ impl Dispatcher {
     fn learn_vouching(&mut self, account: &str, origin: Origin, event: &Event) {
         match event {
             Event::Unlocked { .. } | Event::PasswordVerified => {
-                if origin.is_some_and(|c| {
-                    self.clients.contains_key(&c) && !self.subscribers.contains(&c)
-                }) {
+                if let Some(c) = origin
+                    && self.clients.contains_key(&c)
+                    && !self.subscribers.contains(&c)
+                {
                     self.vouched.insert(account.to_string());
+                    if matches!(event, Event::PasswordVerified) {
+                        self.note_password_typed(c, account);
+                    }
                 }
             }
             Event::Locked | Event::LoggedOutByServer | Event::Removed => {
                 self.vouched.remove(account);
                 self.cli_allowed.retain(|(a, _)| a != account);
+                self.forget_password_typed(None, Some(account));
             }
             _ => {}
         }
@@ -1185,6 +1240,7 @@ impl Daemon {
             vouched: HashSet::new(),
             cli_allowed: HashSet::new(),
             cli_mode: AskMode::Always,
+            export_verified: HashMap::new(),
             apps: apps.clone(),
         };
         for profile in store.profiles() {
@@ -1324,6 +1380,7 @@ impl Client {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::exchange::{ExportFormat, ExportScope};
 
     #[test]
     fn answers_stay_with_the_client_that_asked() {
@@ -1551,6 +1608,250 @@ mod tests {
         let (id, _) = ask_id(&app_rx);
         app.send(Request::Answer { id, allow: false });
         assert_eq!(denied(next(&rx)), CLI_REFUSED);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    fn client_id(client: &Client) -> ClientId {
+        match &*client.inner {
+            ClientInner::Local { id, .. } => *id,
+            ClientInner::Remote(_) => unreachable!(),
+        }
+    }
+
+    /// An event from acc-1's worker (the first worker), caused by `origin`.
+    fn from_worker(origin: Option<ClientId>, event: Event) -> Input {
+        Input::Worker {
+            worker: 0,
+            origin,
+            event,
+        }
+    }
+
+    fn account(command: Command) -> Request {
+        Request::Account {
+            account: "acc-1".into(),
+            command,
+        }
+    }
+
+    fn export(format: ExportFormat) -> Request {
+        account(Command::Export {
+            scope: ExportScope::Personal,
+            format,
+            password: None,
+            path: std::env::temp_dir().join("hushjar-never-written.json"),
+        })
+    }
+
+    /// The next event's failure message, from the gate or the worker.
+    fn failure(rx: &Receiver<Message>) -> String {
+        loop {
+            match rx.recv_timeout(Duration::from_secs(5)).unwrap() {
+                Message::Event {
+                    event: Event::Failed { message } | Event::TransferFailed { message },
+                    ..
+                } => return message,
+                Message::Asking | Message::Denied { .. } => panic!("expected a failure"),
+                _ => continue,
+            }
+        }
+    }
+
+    #[test]
+    fn the_command_line_exports_only_right_after_typing_the_master_password() {
+        let (store, dir) = store_with_account("every");
+        let daemon = Daemon::start_with(store, false);
+        let (app, _app_rx) = daemon.connect();
+        app.send(Request::Subscribe);
+        let (cli, rx) = daemon.connect();
+        assert!(matches!(next(&rx), Message::Welcome { .. }));
+        cli.send(export(ExportFormat::Json));
+        assert_eq!(failure(&rx), files::EXPORT_NEEDS_PASSWORD);
+        // The app's own password check does not count for huja.
+        let verified = from_worker(Some(client_id(&app)), Event::PasswordVerified);
+        daemon.input.send(verified).unwrap();
+        cli.send(export(ExportFormat::Json));
+        assert_eq!(failure(&rx), files::EXPORT_NEEDS_PASSWORD);
+        // Typed into huja: the export goes to the worker without asking
+        // (the password vouches), and finds the account locked.
+        let verified = from_worker(Some(client_id(&cli)), Event::PasswordVerified);
+        daemon.input.send(verified).unwrap();
+        cli.send(export(ExportFormat::Csv));
+        assert_eq!(failure(&rx), "Unlock the account first");
+        // One check, one export.
+        cli.send(export(ExportFormat::Csv));
+        assert_eq!(failure(&rx), files::EXPORT_NEEDS_PASSWORD);
+        // Locking forgets a check not yet used.
+        let verified = from_worker(Some(client_id(&cli)), Event::PasswordVerified);
+        daemon.input.send(verified).unwrap();
+        daemon.input.send(from_worker(None, Event::Locked)).unwrap();
+        cli.send(export(ExportFormat::Json));
+        assert_eq!(failure(&rx), files::EXPORT_NEEDS_PASSWORD);
+        // The app exports as it likes; the worker finds the account locked.
+        let (app2, app2_rx) = daemon.connect();
+        app2.send(Request::Subscribe);
+        app2.send(export(ExportFormat::Json));
+        assert_eq!(failure(&app2_rx), "Unlock the account first");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn files_and_sends_ask_saying_what_huja_wants() {
+        let (store, dir) = store_with_account("every");
+        let daemon = Daemon::start_with(store, false);
+        let (app, app_rx) = daemon.connect();
+        app.send(Request::Subscribe);
+        let (cli, rx) = daemon.connect();
+        assert!(matches!(next(&rx), Message::Welcome { .. }));
+        let parsed = hushjar_core::exchange::import::ParsedImport {
+            format: hushjar_core::exchange::import::Format::BitwardenCsv,
+            items: vec![],
+            folders: vec![],
+            skipped: 0,
+        };
+        let mut send = hushjar_core::send::SendEntry::new(hushjar_core::send::SendKind::Text);
+        send.name = "Wi-Fi".into();
+        let cases = [
+            (
+                account(Command::DownloadAttachment {
+                    item: "item-1".into(),
+                    attachment: "a-1".into(),
+                    path: "/nowhere".into(),
+                    open: false,
+                }),
+                "save an attachment of an item",
+            ),
+            (
+                account(Command::AddAttachment {
+                    item: "item-1".into(),
+                    path: "/home/sam/notes.txt".into(),
+                }),
+                "attach \u{201c}notes.txt\u{201d} to an item",
+            ),
+            (
+                account(Command::DeleteAttachment {
+                    item: "item-1".into(),
+                    attachment: "a-1".into(),
+                }),
+                "delete an attachment of an item",
+            ),
+            (
+                account(Command::ParseImport {
+                    bytes: zeroize::Zeroizing::new(b"{}".to_vec()),
+                    format: None,
+                    password: None,
+                }),
+                "open a file to import",
+            ),
+            (
+                account(Command::Import {
+                    parsed: Box::new(parsed),
+                }),
+                "import 0 items",
+            ),
+            (
+                account(Command::SaveSend {
+                    send: Box::new(send),
+                    password: None,
+                    remove_password: false,
+                }),
+                "create the Send \u{201c}Wi-Fi\u{201d}",
+            ),
+            (
+                account(Command::DeleteSend("send-1".into())),
+                "delete a Send",
+            ),
+            (
+                Request::GetSend {
+                    account: "acc-1".into(),
+                    id: "send-1".into(),
+                },
+                "read a Send",
+            ),
+        ];
+        for (request, what) in cases {
+            cli.send(request);
+            assert!(matches!(next(&rx), Message::Asking));
+            let (id, text) = ask_id(&app_rx);
+            assert_eq!(
+                text,
+                format!("huja wants to {what} (someone@example.invalid)")
+            );
+            app.send(Request::Answer { id, allow: false });
+            loop {
+                match rx.recv_timeout(Duration::from_secs(5)).unwrap() {
+                    Message::Denied { message }
+                    | Message::Event {
+                        event: Event::Failed { message },
+                        ..
+                    } => {
+                        assert_eq!(message, CLI_REFUSED);
+                        break;
+                    }
+                    _ => continue,
+                }
+            }
+        }
+        // Listing Sends has no secrets: it never asks.
+        cli.send(Request::Sends);
+        assert!(matches!(next(&rx), Message::Sends { sends } if sends.is_empty()));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn policies_and_the_off_switch_stop_huja_sends() {
+        let (store, dir) = store_with_account("always");
+        let daemon = Daemon::start_with(store.clone(), false);
+        let (cli, rx) = daemon.connect();
+        assert!(matches!(next(&rx), Message::Welcome { .. }));
+        let save = |hide_email| {
+            let mut send = hushjar_core::send::SendEntry::new(hushjar_core::send::SendKind::Text);
+            send.hide_email = hide_email;
+            account(Command::SaveSend {
+                send: Box::new(send),
+                password: None,
+                remove_password: false,
+            })
+        };
+        let policies = Policies {
+            send_hide_email_disabled: true,
+            ..Policies::default()
+        };
+        let event = from_worker(None, Event::Policies(Box::new(policies)));
+        daemon.input.send(event).unwrap();
+        cli.send(save(true));
+        assert_eq!(
+            failure(&rx),
+            "Your organisation does not allow Sends that hide your email"
+        );
+        // Without hiding the email it reaches the worker: locked, it drops it.
+        cli.send(save(false));
+        let policies = Policies {
+            send_disabled: true,
+            ..Policies::default()
+        };
+        let event = from_worker(None, Event::Policies(Box::new(policies)));
+        daemon.input.send(event).unwrap();
+        cli.send(save(false));
+        assert_eq!(
+            failure(&rx),
+            "Your organisation does not allow you to make or change Sends"
+        );
+        cli.send(Request::GetSend {
+            account: "acc-1".into(),
+            id: "send-1".into(),
+        });
+        assert_eq!(denied(next(&rx)), "The account is locked");
+        store
+            .write_settings(&serde_json::json!({"prefs": {"cli_access": false}}))
+            .unwrap();
+        cli.send(Request::Sends);
+        assert_eq!(denied(next(&rx)), CLI_OFF);
+        cli.send(Request::GetSend {
+            account: "acc-1".into(),
+            id: "send-1".into(),
+        });
+        assert_eq!(denied(next(&rx)), CLI_OFF);
         let _ = std::fs::remove_dir_all(dir);
     }
 
