@@ -71,6 +71,9 @@ huja add Deploy --type ssh-key --generate   # an SSH key; prints its public key
 huja archive Router                         # or remove, restore, purge … --yes
 huja folder add Work/Code
 huja settings set lock-after 1h
+huja attachment get Router backup.cfg > backup.cfg
+huja import chrome-passwords.csv
+printf 'Guest network: honeycomb\n' | huja send add --text-stdin --name Wi-Fi   # prints the link
 huja lock
 huja login-requests            # other devices asking to log in; huja approve-login ID
 ```
@@ -83,8 +86,10 @@ password typed into `huja unlock` skips the asking, so it also works over
 SSH. `huja` cannot loosen those approvals itself: a settings change that
 means fewer questions needs your OK in the window, or that master password.
 It adds and edits every type of item, and handles the trash, the archive,
-folders, organisations and the settings. `huja help` lists every command, and [docs/cli.md](docs/cli.md)
-describes them for scripts and agents.
+folders, organisations, attachments, exports, imports, Sends and the
+settings. `huja export` takes the master password on standard input, as the
+app asks for it before exporting. `huja help` lists every command, and
+[docs/cli.md](docs/cli.md) describes them for scripts and agents.
 
 ## Install
 

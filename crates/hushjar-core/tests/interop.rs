@@ -429,7 +429,10 @@ fn seed_demo_account() {
         return;
     };
     let password = "hushjar demo password";
-    let email = unique_email("demo");
+    // HUSHJAR_SEED_TAG starts the invented email; HUSHJAR_SEED_EMPTY leaves
+    // the vault empty.
+    let tag = std::env::var("HUSHJAR_SEED_TAG").unwrap_or_else(|_| "demo".into());
+    let email = unique_email(&tag);
     register(
         &base,
         &email,
@@ -448,6 +451,10 @@ fn seed_demo_account() {
         None,
     )
     .unwrap();
+    if std::env::var_os("HUSHJAR_SEED_EMPTY").is_some() {
+        println!("DEMO {email} / {password}");
+        return;
+    }
     let mut folder = |name: &str| session.create_folder(&store, name).unwrap();
     let work = folder("Work");
     let code = folder("Work/Code");

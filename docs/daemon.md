@@ -72,6 +72,8 @@ Requests (`hushjar_daemon::daemon::Request`):
 | `Show` | the subscribed app shows its window |
 | `List` | `Items`: items (no secrets; those in the trash too, marked), folders, organisations and collections of the unlocked accounts |
 | `Get { account, id }` | `Item`: one item with its secrets |
+| `Sends` | `Sends`: the Sends of the unlocked accounts, without text, notes or keys |
+| `GetSend { account, id }` | `Send`: one Send with its text and key |
 | `Shutdown` | `Closing` to every client; the daemon stops |
 | `ReloadSettings` | the SSH agent reads its settings again |
 | `ChangeSetting(setting)` | `SettingsChanged` (or `Denied`): one setting the daemon reads is written to the settings file |
@@ -103,24 +105,28 @@ request it started for a saved account is dropped.
 
 Clients that did not subscribe are the command line. With command-line
 access off (Settings › Desktop, the `cli_access` preference; on by
-default), `List`, `Get`, item changes (save, trash, restore, delete,
-archive, unarchive, move to an organisation, collections, passkey removal),
-folder changes (new, rename, delete), `ChangeSetting` requests, `NewSignIn`
-and these account commands are turned down: signing in (`SignIn`,
+default), `List`, `Get`, `Sends`, `GetSend`, item changes (save, trash,
+restore, delete, archive, unarchive, move to an organisation, collections,
+passkey removal), folder changes (new, rename, delete), the commands for
+attachments (save, attach, delete), exports, imports (parsing the file
+too: it may be encrypted with the account's key) and Sends (save, create
+with a file, delete) are turned down, and so are `ChangeSetting` requests,
+`NewSignIn` and these account commands: signing in (`SignIn`,
 `SendEmailCode`, `ResendNewDeviceCode`, `StartDeviceLogin`,
 `PollDeviceLogin`, `FinishDeviceLogin`), `UnlockWithPin`,
 `AccountFingerprint`, `CheckLoginRequests`, `LogOut`, `Remove`, `SetPin`,
 `RemovePin` and `AnswerLoginRequest`.
 
 With it on, "Ask before huja uses an item" (`cli_ask`: `always` = never
-ask, the default; `first`; `every`) decides whether `Get`, item changes,
-folder changes and the account changes `LogOut`, `Remove`, `SetPin`,
-`RemovePin` and `AnswerLoginRequest` wait for the user's OK in the app.
-The question names the item or the change ("huja wants to log out
-(email)", "huja wants to approve a login from Linux at 192.0.2.4,
-fingerprint phrase …"), the account and the program that asked, with
-what started it. "First time" remembers each item, or each kind of account
-change, until its account locks. Without an app, a request that needs asking is turned down.
+ask, the default; `first`; `every`) decides whether `Get`, `GetSend`, item
+and folder changes, those commands and the account changes `LogOut`,
+`Remove`, `SetPin`, `RemovePin` and `AnswerLoginRequest` wait for the
+user's OK in the app. The question names the item or the change ("huja
+wants to log out (email)", "huja wants to approve a login from Linux at
+192.0.2.4, fingerprint phrase …"), the account and the program that
+asked, with what started it. "First time" remembers each item, or each
+kind of account change, until its account locks. Without an app, a
+request that needs asking is turned down.
 
 Signing in, unlocking with a PIN, the fingerprint phrase and the list of
 login requests never ask: signing in and unlocking take the master
@@ -132,7 +138,22 @@ Typing the master password into `huja` vouches for the account: once
 account the app had unlocked (`huja unlock` does this when the account
 asks), the command line uses it without asking until it locks. So `huja`
 works entirely over SSH, without the app. A PIN, or another device's
-approval, does not vouch. `List` never asks: it has no secrets.
+approval, does not vouch. `List` and `Sends` never ask: they have no
+secrets.
+
+Some requests from the command line are turned down whatever the
+settings:
+
+- **An export** goes ahead only when the same connection checked the
+  account's master password (`VerifyPassword`) in the two minutes before,
+  as the app asks for it before exporting; each check allows one export,
+  and locking forgets it. An export of the personal vault is refused when
+  an organisation's policy forbids it.
+- **Saving a Send** is refused when a policy forbids Sends, or forbids
+  hiding the email and the Send hides it.
+
+`VerifyPassword` passes the gate unasked: typing the master password is
+what vouches.
 
 `ChangeSetting` from the command line follows its own rule, so that `huja`
 cannot lift the approvals it is held to. A change that loosens the
