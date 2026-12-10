@@ -5,15 +5,14 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use hushjar_core::generator::{self, PassphraseOptions, PasswordOptions};
-use hushjar_core::vault::{Item, ItemKind, Uri};
 use hushjar_daemon::daemon::{AccountInfo, ItemSummary};
 use hushjar_daemon::worker::{Command, Event};
 use zeroize::Zeroizing;
 
 use crate::Error;
-use crate::args::{Changes, Cmd, Generate, Needle, NewPassword, USAGE};
+use crate::args::{Cmd, Generate, Needle, USAGE};
 use crate::conn::{self, Conn, SLOW};
-use crate::{matching, output};
+use crate::{items, matching, organize, output, settings};
 
 /// `huja usage`: the guide for scripts and agents, as built.
 const GUIDE: &str = include_str!("../../../docs/cli.md");
@@ -47,7 +46,7 @@ impl Ctx {
             .map_err(|e| Error::msg(e.clone()))
     }
 
-    fn root(&self) -> Result<&Path, Error> {
+    pub(crate) fn root(&self) -> Result<&Path, Error> {
         self.location
             .as_ref()
             .map(|(root, _)| root.as_path())
@@ -64,7 +63,7 @@ pub fn read_stdin() -> std::io::Result<Zeroizing<String>> {
 }
 
 /// A new password, as `huja generate` makes it.
-fn make_password(options: &Generate) -> Result<Zeroizing<String>, Error> {
+pub(crate) fn make_password(options: &Generate) -> Result<Zeroizing<String>, Error> {
     if options.diceware {
         generator::passphrase(&PassphraseOptions {
             num_words: options.len.unwrap_or(5),
@@ -89,33 +88,6 @@ fn make_password(options: &Generate) -> Result<Zeroizing<String>, Error> {
     .map_err(|e| Error::msg(e.to_string()))
 }
 
-/// The password `--password-stdin` or `--generate` asks for; a generated
-/// one is printed, so that the caller learns it.
-fn new_password(
-    ctx: &Ctx,
-    out: &mut impl Write,
-    how: &NewPassword,
-) -> Result<Zeroizing<String>, Error> {
-    match how {
-        NewPassword::Stdin => {
-            if ctx.interactive {
-                return Err(Error::msg("--password-stdin needs the password piped in"));
-            }
-            let text = (ctx.stdin)()?;
-            let line = text.lines().next().unwrap_or_default();
-            if line.is_empty() {
-                return Err(Error::msg("no password on standard input"));
-            }
-            Ok(Zeroizing::new(line.to_string()))
-        }
-        NewPassword::Generate(options) => {
-            let password = make_password(options)?;
-            writeln!(out, "{}", password.as_str())?;
-            Ok(password)
-        }
-    }
-}
-
 /// Asks for a password on the terminal.
 pub fn ask_password(prompt: &str) -> std::io::Result<Zeroizing<String>> {
     rpassword::prompt_password(prompt).map(Zeroizing::new)
@@ -133,23 +105,32 @@ pub fn run(ctx: &Ctx, cmd: &Cmd, out: &mut impl Write) -> Result<(), Error> {
         Cmd::Lock => lock(ctx),
         Cmd::Sync => sync(ctx),
         Cmd::StopAgent => stop(ctx),
-        Cmd::List { fields } => {
+        Cmd::List { fields, archived } => {
             let (conn, open) = reading(ctx)?;
-            let (items, _) = conn.list()?;
-            let items: Vec<&ItemSummary> =
-                items.iter().filter(|i| open.contains(&i.account)).collect();
-            output::write_list(out, &items, fields, &conn.accounts)
+            let listing = conn.listing()?;
+            let items: Vec<&ItemSummary> = listing
+                .items
+                .iter()
+                .filter(|i| open.contains(&i.account) && !i.deleted && i.archived == *archived)
+                .collect();
+            output::write_list(out, &items, fields, &conn.accounts, &listing.organizations)
         }
         Cmd::Search {
             term,
             fields,
             folder,
+            archived,
         } => {
             let (conn, open) = reading(ctx)?;
-            let (mut items, _) = conn.list()?;
-            items.retain(|i| open.contains(&i.account));
+            let listing = conn.listing()?;
+            let items: Vec<ItemSummary> = listing
+                .items
+                .iter()
+                .filter(|i| open.contains(&i.account) && !i.deleted && i.archived == *archived)
+                .cloned()
+                .collect();
             let found = matching::search(&items, term, folder.as_deref());
-            output::write_list(out, &found, fields, &conn.accounts)
+            output::write_list(out, &found, fields, &conn.accounts, &listing.organizations)
         }
         Cmd::Get {
             needle,
@@ -180,34 +161,44 @@ pub fn run(ctx: &Ctx, cmd: &Cmd, out: &mut impl Write) -> Result<(), Error> {
             writeln!(out, "{}", password.as_str())?;
             Ok(())
         }
-        Cmd::Add {
-            name,
-            user,
-            uris,
-            folder,
-            notes,
-            password,
-        } => add(
+        Cmd::Add { kind, values } => items::add(ctx, out, *kind, values),
+        Cmd::Edit { needle, values } => items::edit(ctx, out, needle, values),
+        Cmd::Remove { needle } => remove(ctx, needle),
+        Cmd::Trash { fields } => organize::trash(ctx, out, fields),
+        Cmd::Restore { needle } => organize::restore(ctx, needle),
+        Cmd::Purge { needle, yes } => organize::purge(ctx, needle, *yes),
+        Cmd::Archive { needle } => organize::archive(ctx, needle, true),
+        Cmd::Unarchive { needle } => organize::archive(ctx, needle, false),
+        Cmd::Move {
+            needle,
+            organization,
+            collections,
+        } => organize::move_to(ctx, needle, organization, collections),
+        Cmd::Collections {
+            needle,
+            organization,
+            collections,
+        } => organize::collections(
             ctx,
             out,
-            NewLogin {
-                name,
-                user: user.as_deref(),
-                uris,
-                folder: folder.as_deref(),
-                notes: notes.as_deref(),
-                password: password.as_ref(),
-            },
+            needle.as_ref(),
+            organization.as_deref(),
+            collections,
         ),
-        Cmd::Edit { needle, changes } => edit(ctx, out, needle, changes),
-        Cmd::Remove { needle } => remove(ctx, needle),
+        Cmd::Organizations => organize::organizations(ctx, out),
+        Cmd::Folders => organize::folders(ctx, out),
+        Cmd::Folder(folder) => organize::folder(ctx, folder),
+        Cmd::Settings(command) => settings::run(ctx, out, command),
         Cmd::Files(cmd) => crate::files::run(ctx, cmd, out),
     }
 }
 
 /// The accounts `--account` names (by email, local ID or server name), or
 /// all of them.
-fn select(accounts: &[AccountInfo], spec: Option<&str>) -> Result<Vec<AccountInfo>, Error> {
+pub(crate) fn select(
+    accounts: &[AccountInfo],
+    spec: Option<&str>,
+) -> Result<Vec<AccountInfo>, Error> {
     let Some(spec) = spec else {
         return Ok(accounts.to_vec());
     };
@@ -372,11 +363,20 @@ pub(crate) fn reading(ctx: &Ctx) -> Result<(Conn, Vec<String>), Error> {
     Ok((conn, ids))
 }
 
-/// The one item `needle` means.
+/// The one item `needle` means, outside the trash.
 pub(crate) fn pick(ctx: &Ctx, needle: &Needle) -> Result<(Conn, ItemSummary), Error> {
+    pick_where(ctx, needle, |i| !i.deleted)
+}
+
+/// The one item `needle` means among those `keep` keeps.
+pub(crate) fn pick_where(
+    ctx: &Ctx,
+    needle: &Needle,
+    keep: impl Fn(&ItemSummary) -> bool,
+) -> Result<(Conn, ItemSummary), Error> {
     let (conn, open) = reading(ctx)?;
-    let (mut items, _) = conn.list()?;
-    items.retain(|i| open.contains(&i.account));
+    let mut items = conn.listing()?.items;
+    items.retain(|i| open.contains(&i.account) && keep(i));
     let found = matching::find(&items, needle);
     match found.as_slice() {
         [] => Err(Error::msg(format!("no item found for '{}'", needle.needle))),
@@ -424,112 +424,6 @@ fn get(
         return Ok(());
     }
     output::write_item(out, &item, field, full)
-}
-
-/// Saves an item and waits for the answer.
-fn save(conn: &Conn, account: &str, item: Item) -> Result<(), Error> {
-    conn.command(account, Command::Save(Box::new(item)));
-    conn.wait(account, SLOW, "save the item", |event| match event {
-        Event::Saved { .. } => Some(Ok(())),
-        Event::Failed { message } | Event::SaveUncertain { message } => {
-            Some(Err(Error::msg(message)))
-        }
-        Event::NeedsSignIn { .. } => Some(Err(Error::msg(format!("{SIGN_IN_AGAIN} to save")))),
-        _ => None,
-    })
-}
-
-/// What `huja add` makes.
-struct NewLogin<'a> {
-    name: &'a str,
-    user: Option<&'a str>,
-    uris: &'a [String],
-    folder: Option<&'a str>,
-    notes: Option<&'a str>,
-    password: Option<&'a NewPassword>,
-}
-
-fn uri_list(uris: &[String]) -> Vec<Uri> {
-    uris.iter()
-        .map(|uri| Uri {
-            uri: uri.clone(),
-            match_type: None,
-        })
-        .collect()
-}
-
-fn add(ctx: &Ctx, out: &mut impl Write, new: NewLogin) -> Result<(), Error> {
-    if new.name.trim().is_empty() {
-        return Err(Error::msg("give the item a name"));
-    }
-    let (conn, open) = reading(ctx)?;
-    let [account] = open.as_slice() else {
-        return Err(Error::msg(
-            "several accounts are unlocked; choose one with --account",
-        ));
-    };
-    let folder_id = match new.folder {
-        None => None,
-        Some(wanted) => {
-            let (_, folders) = conn.list()?;
-            let id = folders
-                .iter()
-                .find(|f| f.account == *account && f.name == wanted)
-                .map(|f| f.id.clone())
-                .ok_or_else(|| Error::msg(format!("no folder named '{wanted}'")))?;
-            Some(id)
-        }
-    };
-    let mut item = Item::new(ItemKind::Login, None, folder_id);
-    item.name = new.name.to_string();
-    item.login.username = new.user.unwrap_or_default().to_string();
-    item.login.uris = uri_list(new.uris);
-    item.notes = new.notes.unwrap_or_default().to_string();
-    if let Some(how) = new.password {
-        item.login.password = new_password(ctx, out, how)?.to_string();
-    }
-    save(&conn, account, item)
-}
-
-fn edit(ctx: &Ctx, out: &mut impl Write, needle: &Needle, changes: &Changes) -> Result<(), Error> {
-    let (conn, found) = pick(ctx, needle)?;
-    let item = conn.get(&found.account, &found.id)?;
-    if !item.editable || !item.kind.editable() {
-        return Err(Error::msg(format!("{} cannot be changed", item.name)));
-    }
-    let login = item.kind == ItemKind::Login;
-    if !login
-        && (changes.password.is_some() || changes.username.is_some() || changes.uris.is_some())
-    {
-        return Err(Error::msg(format!(
-            "{} is not a login: only --name and --notes apply",
-            item.name
-        )));
-    }
-    if changes.password.is_some() && output::password_hidden(&item) {
-        return Err(Error::msg(output::HIDDEN));
-    }
-    let mut edited = (*item).clone();
-    if let Some(name) = &changes.name {
-        if name.trim().is_empty() {
-            return Err(Error::msg("give the item a name"));
-        }
-        edited.name = name.clone();
-    }
-    if let Some(username) = &changes.username {
-        edited.login.username = username.clone();
-    }
-    if let Some(uris) = &changes.uris {
-        edited.login.uris = uri_list(uris);
-    }
-    if let Some(notes) = &changes.notes {
-        edited.notes = notes.clone();
-    }
-    if let Some(how) = &changes.password {
-        edited.login.password = new_password(ctx, out, how)?.to_string();
-    }
-    edited.note_password_change(&item);
-    save(&conn, &found.account, edited)
 }
 
 fn remove(ctx: &Ctx, needle: &Needle) -> Result<(), Error> {
@@ -642,6 +536,7 @@ mod tests {
         assert!(out.is_empty());
         let list = Cmd::List {
             fields: vec![crate::args::Field::Name],
+            archived: false,
         };
         assert_eq!(run(&ctx, &list, &mut out), Err(Error::msg(LOCKED)));
         assert!(out.is_empty());

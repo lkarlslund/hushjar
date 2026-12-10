@@ -3,7 +3,7 @@
 use std::io::Write;
 
 use hushjar_core::vault::{FieldType, IDENTITY_FIELDS, Item, ItemKind};
-use hushjar_daemon::daemon::{AccountInfo, ItemSummary};
+use hushjar_daemon::daemon::{AccountInfo, ItemSummary, OrganizationSummary};
 use serde_json::{Value, json};
 use zeroize::Zeroizing;
 
@@ -30,16 +30,18 @@ pub fn account_name<'a>(accounts: &'a [AccountInfo], id: &'a str) -> &'a str {
 }
 
 /// A value on one tab-separated line: tabs and line breaks become spaces.
-pub(crate) fn cell(value: &str) -> String {
+pub fn cell(value: &str) -> String {
     value.replace(['\t', '\n', '\r'], " ")
 }
 
 /// Writes one line per item with the chosen fields, sorted by name.
+/// `organizations` name the items' organisations.
 pub fn write_list(
     out: &mut impl Write,
     items: &[&ItemSummary],
     fields: &[Field],
     accounts: &[AccountInfo],
+    organizations: &[OrganizationSummary],
 ) -> Result<(), Error> {
     let mut items = items.to_vec();
     items.sort_by(|a, b| {
@@ -62,6 +64,18 @@ pub fn write_list(
                 Field::Uri => cell(&item.uris.join(" ")),
                 Field::Type => kind_name(item.kind).to_string(),
                 Field::Account => cell(account_name(accounts, &item.account)),
+                Field::Organization => cell(
+                    item.organization
+                        .as_deref()
+                        .map(|id| {
+                            organizations
+                                .iter()
+                                .find(|o| o.id == id && o.account == item.account)
+                                .map_or(id, |o| o.name.as_str())
+                        })
+                        .unwrap_or_default(),
+                ),
+                Field::Favorite => if item.favorite { "yes" } else { "no" }.to_string(),
             })
             .collect();
         writeln!(out, "{}", line.join("\t"))?;
@@ -355,7 +369,7 @@ mod tests {
     fn lists_are_sorted_by_name_with_the_chosen_fields() {
         let items = sample();
         let refs: Vec<&ItemSummary> = items.iter().rev().collect();
-        let names = text(|o| write_list(o, &refs, &[Field::Name], &[]));
+        let names = text(|o| write_list(o, &refs, &[Field::Name], &[], &[]));
         assert_eq!(names, "Mail\nMail\nNotes\nShop\n");
         let wide = text(|o| {
             write_list(
@@ -370,10 +384,11 @@ mod tests {
                     Field::Account,
                 ],
                 &[],
+                &[],
             )
         });
         assert_eq!(wide, "id-4\tNotes\t\tWork\tlogin\tacct1\n");
-        let uris = text(|o| write_list(o, &refs[3..], &[Field::Uri], &[]));
+        let uris = text(|o| write_list(o, &refs[3..], &[Field::Uri], &[], &[]));
         assert_eq!(uris, "https://mail.example.com/login\n");
     }
 

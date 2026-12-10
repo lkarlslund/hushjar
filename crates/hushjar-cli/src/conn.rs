@@ -11,8 +11,10 @@ use std::time::{Duration, Instant};
 use hushjar_core::store::Store;
 use hushjar_core::vault::Item;
 use hushjar_daemon::daemon::{
-    AccountInfo, Client, Daemon, FolderSummary, ItemSummary, Message, Request,
+    AccountInfo, Client, CollectionSummary, Daemon, FolderSummary, ItemSummary, Message,
+    OrganizationSummary, Request,
 };
+use hushjar_daemon::settings::Setting;
 use hushjar_daemon::ssh;
 use hushjar_daemon::transport::{self, ConnectError, Replace};
 use hushjar_daemon::worker::{Command, Event};
@@ -106,6 +108,15 @@ fn spawn_daemon() -> Result<(), Error> {
         .spawn()
         .map_err(|e| Error::msg(format!("cannot start the Hushjar daemon: {e}")))?;
     Ok(())
+}
+
+/// What the daemon lists of the unlocked accounts.
+pub struct Listing {
+    /// Those in the trash too.
+    pub items: Vec<ItemSummary>,
+    pub folders: Vec<FolderSummary>,
+    pub organizations: Vec<OrganizationSummary>,
+    pub collections: Vec<CollectionSummary>,
 }
 
 /// A connection that has had its welcome.
@@ -204,13 +215,37 @@ impl Conn {
         }
     }
 
-    /// The items and folders of the unlocked accounts.
-    pub fn list(&self) -> Result<(Vec<ItemSummary>, Vec<FolderSummary>), Error> {
+    /// Everything the daemon lists of the unlocked accounts: items (those
+    /// in the trash too, see [`ItemSummary::deleted`]), folders,
+    /// organisations and collections.
+    pub fn listing(&self) -> Result<Listing, Error> {
         self.send(Request::List);
         let mut deadline = Instant::now() + QUICK;
         loop {
-            if let Message::Items { items, folders } = self.next(&mut deadline, "list the items")? {
-                return Ok((items, folders));
+            if let Message::Items {
+                items,
+                folders,
+                organizations,
+                collections,
+            } = self.next(&mut deadline, "list the items")?
+            {
+                return Ok(Listing {
+                    items,
+                    folders,
+                    organizations,
+                    collections,
+                });
+            }
+        }
+    }
+
+    /// Changes a setting; the app may have to agree first.
+    pub fn change_setting(&self, setting: Setting) -> Result<(), Error> {
+        self.send(Request::ChangeSetting(setting));
+        let mut deadline = Instant::now() + QUICK;
+        loop {
+            if let Message::SettingsChanged = self.next(&mut deadline, "change the setting")? {
+                return Ok(());
             }
         }
     }

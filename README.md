@@ -65,6 +65,10 @@ huja list --fields name,user,folder
 printf '%s\n' "$PASSWORD" | huja add Router admin --uri http://192.168.1.1 --password-stdin
 huja add "Staging DB" deploy --folder Work --generate --length 24   # prints the new password
 huja edit Router --generate --notes "rotated"
+huja add Deploy --type ssh-key --generate   # an SSH key; prints its public key
+huja archive Router                         # or remove, restore, purge … --yes
+huja folder add Work/Code
+huja settings set lock-after 1h
 huja attachment get Router backup.cfg > backup.cfg
 huja import chrome-passwords.csv
 printf 'Guest network: honeycomb\n' | huja send add --text-stdin --name Wi-Fi   # prints the link
@@ -76,8 +80,12 @@ accounts unlocked until they lock after your "Lock after" time, or until
 `huja lock`. You can turn command-line access off in Settings, or have
 Hushjar ask in its window before `huja` reads or changes an item; a master
 password typed into `huja unlock` skips the asking, so it also works over
-SSH. `huja export` takes the master password on standard input, as the app
-asks for it before exporting. `huja help` lists every command, and
+SSH. `huja` cannot loosen those approvals itself: a settings change that
+means fewer questions needs your OK in the window, or that master password.
+It adds and edits every type of item, and handles the trash, the archive,
+folders, organisations, attachments, exports, imports, Sends and the
+settings. `huja export` takes the master password on standard input, as the
+app asks for it before exporting. `huja help` lists every command, and
 [docs/cli.md](docs/cli.md) describes them for scripts and agents.
 
 ## Install

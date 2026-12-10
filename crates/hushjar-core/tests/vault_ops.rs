@@ -47,6 +47,7 @@ fn register(base: &str, email: &str) -> SymmetricKey {
 }
 
 struct Account {
+    email: String,
     store: Store,
     dir: std::path::PathBuf,
     base: String,
@@ -97,6 +98,7 @@ fn account(base: &str, tag: &str) -> Account {
     // Signing in again picks the private key up.
     let (store, session) = sign_in(base, &email, &dir);
     Account {
+        email,
         store,
         dir,
         base: base.to_string(),
@@ -426,4 +428,22 @@ fn items_move_into_an_organisation_and_between_collections() {
     assert_eq!(after.login.password, "changed");
     assert_eq!(after.login.passkey_details.len(), 2);
     assert_eq!(after.unreadable, 0);
+}
+
+/// Signs an invented account with an organisation ("Invented move org",
+/// collections "Team" and "Archive") into the data folder
+/// HUSHJAR_SEED_DIR, for trying `huja` against the test server. The
+/// email starts with HUSHJAR_SEED_TAG; the password is PASSWORD.
+#[test]
+#[ignore = "seeds a data folder for trying huja by hand"]
+fn seed_account_with_organisation() {
+    let (Some(base), Some(dir)) = (server(), std::env::var_os("HUSHJAR_SEED_DIR")) else {
+        eprintln!("skipped: set HUSHJAR_INTEROP and HUSHJAR_SEED_DIR");
+        return;
+    };
+    let tag = std::env::var("HUSHJAR_SEED_TAG").unwrap_or_else(|_| "seed".into());
+    let mut owner = account(&base, &tag);
+    organisation(&mut owner);
+    sign_in(&base, &owner.email, std::path::Path::new(&dir));
+    println!("seeded {} with password '{PASSWORD}'", owner.email);
 }
