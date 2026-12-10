@@ -70,18 +70,20 @@ Requests (`hushjar_daemon::daemon::Request`):
 | `CancelSecurityKey` | stops this client's wait for a security key |
 | `Subscribe` | every account's state, replayed as events, then all changes |
 | `Show` | the subscribed app shows its window |
-| `List` | `Items`: items (no secrets) and folders of the unlocked accounts |
+| `List` | `Items`: items (no secrets; those in the trash too, marked), folders, organisations and collections of the unlocked accounts |
 | `Get { account, id }` | `Item`: one item with its secrets |
 | `Shutdown` | `Closing` to every client; the daemon stops |
-
 | `ReloadSettings` | the SSH agent reads its settings again |
+| `ChangeSetting(setting)` | `SettingsChanged` (or `Denied`): one setting the daemon reads is written to the settings file |
 | `ForgetSshApprovals` | every "first time" SSH key asks again |
-| `Answer { id, allow }` | the user's answer to an `Ask` |
+| `Answer { id, allow }` | the user's answer to an `Ask`; only a subscriber may answer |
 
 Besides the answers, the daemon sends subscribers `SshStatus` when the SSH
-agent changes, `Ask` when a question waits for the user and `AskDone`
-when it no longer does; a command-line client whose request waits for the
-user's answer gets `Asking`.
+agent changes, `Ask` when a question waits for the user, `AskDone`
+when it no longer does, and `SettingsChanged` when a client changed a
+setting (the app reads the file again, so its next save keeps the
+change); a command-line client whose request waits for the user's answer
+gets `Asking`.
 
 ## Signing in
 
@@ -101,22 +103,24 @@ request it started for a saved account is dropped.
 
 Clients that did not subscribe are the command line. With command-line
 access off (Settings › Desktop, the `cli_access` preference; on by
-default), `List`, `Get`, item changes (save, trash, restore, delete, new
-folder), `NewSignIn` and these account commands are turned down: signing
-in (`SignIn`, `SendEmailCode`, `ResendNewDeviceCode`, `StartDeviceLogin`,
+default), `List`, `Get`, item changes (save, trash, restore, delete,
+archive, unarchive, move to an organisation, collections, passkey removal),
+folder changes (new, rename, delete), `ChangeSetting` requests, `NewSignIn`
+and these account commands are turned down: signing in (`SignIn`,
+`SendEmailCode`, `ResendNewDeviceCode`, `StartDeviceLogin`,
 `PollDeviceLogin`, `FinishDeviceLogin`), `UnlockWithPin`,
 `AccountFingerprint`, `CheckLoginRequests`, `LogOut`, `Remove`, `SetPin`,
 `RemovePin` and `AnswerLoginRequest`.
 
 With it on, "Ask before huja uses an item" (`cli_ask`: `always` = never
-ask, the default; `first`; `every`) decides whether `Get`, item changes
-and the account changes `LogOut`, `Remove`, `SetPin`, `RemovePin` and
-`AnswerLoginRequest` wait for the user's OK in the app. The question names
-the item or the change ("huja wants to log out (email)", "huja wants to
-approve a login from Linux at 192.0.2.4, fingerprint phrase …"), the
-account and the program that asked, with what started it. "First time"
-remembers each item, or each kind of account change, until its account
-locks. Without an app, a request that needs asking is turned down.
+ask, the default; `first`; `every`) decides whether `Get`, item changes,
+folder changes and the account changes `LogOut`, `Remove`, `SetPin`,
+`RemovePin` and `AnswerLoginRequest` wait for the user's OK in the app.
+The question names the item or the change ("huja wants to log out
+(email)", "huja wants to approve a login from Linux at 192.0.2.4,
+fingerprint phrase …"), the account and the program that asked, with
+what started it. "First time" remembers each item, or each kind of account
+change, until its account locks. Without an app, a request that needs asking is turned down.
 
 Signing in, unlocking with a PIN, the fingerprint phrase and the list of
 login requests never ask: signing in and unlocking take the master
@@ -129,6 +133,17 @@ account the app had unlocked (`huja unlock` does this when the account
 asks), the command line uses it without asking until it locks. So `huja`
 works entirely over SSH, without the app. A PIN, or another device's
 approval, does not vouch. `List` never asks: it has no secrets.
+
+`ChangeSetting` from the command line follows its own rule, so that `huja`
+cannot lift the approvals it is held to. A change that loosens the
+protection (`cli_ask` or an SSH key's or the default SSH approval to fewer
+questions, a longer "Lock after", the SSH agent switched on, a key offered
+again) needs the user's OK in the app, whatever `cli_ask` says, unless
+every unlocked account has been vouched for (and at least one is
+unlocked). Without an app it is turned down. A change that tightens
+(more questions, locking sooner, the agent or a key switched off,
+command-line access off) goes ahead. An allowed settings change is never
+remembered as "first time".
 
 ## Who hears what
 

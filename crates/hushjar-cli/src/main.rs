@@ -6,8 +6,12 @@ mod accounts;
 mod args;
 mod commands;
 mod conn;
+mod item_args;
+mod items;
 mod matching;
+mod organize;
 mod output;
+mod settings;
 
 use std::io::{ErrorKind, IsTerminal, Write};
 use std::process::ExitCode;

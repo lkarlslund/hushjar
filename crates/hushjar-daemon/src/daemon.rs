@@ -19,6 +19,7 @@ use hushjar_core::vault::{Item, ItemKind, Vault};
 use hushjar_core::webauthn::Cancel;
 use serde::{Deserialize, Serialize};
 
+use crate::settings::{self, Setting};
 use crate::ssh::{self, AskMode, Bridge, Prompt, Status as SshStatus};
 use crate::worker::{Command, Event, Origin, Second, Worker};
 
@@ -56,8 +57,13 @@ pub enum Request {
     ReloadSettings,
     /// Every "ask the first time" SSH key asks again.
     ForgetSshApprovals,
-    /// The user's answer to [`Message::Ask`].
+    /// The user's answer to [`Message::Ask`]. Only an app (a subscriber)
+    /// may answer.
     Answer { id: u64, allow: bool },
+    /// Changes one setting in the settings file. Answered with
+    /// [`Message::SettingsChanged`] or [`Message::Denied`]; the apps hear
+    /// [`Message::SettingsChanged`] too.
+    ChangeSetting(Setting),
     /// Stops the daemon. Its accounts go with it, locked.
     Shutdown,
 }
@@ -86,6 +92,19 @@ pub struct ItemSummary {
     pub folder: String,
     pub uris: Vec<String>,
     pub has_totp: bool,
+    #[serde(default)]
+    pub favorite: bool,
+    #[serde(default)]
+    pub archived: bool,
+    /// In the trash.
+    #[serde(default)]
+    pub deleted: bool,
+    /// The organisation's ID, for an organisation's item.
+    #[serde(default)]
+    pub organization: Option<String>,
+    /// The IDs of the collections it is in.
+    #[serde(default)]
+    pub collections: Vec<String>,
 }
 
 /// A folder of an unlocked account.
@@ -95,6 +114,25 @@ pub struct FolderSummary {
     pub id: String,
     /// "a/b" when nested.
     pub name: String,
+}
+
+/// An organisation an unlocked account belongs to.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OrganizationSummary {
+    pub account: String,
+    pub id: String,
+    pub name: String,
+}
+
+/// A collection an unlocked account can see.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CollectionSummary {
+    pub account: String,
+    pub id: String,
+    pub organization: String,
+    /// "a/b" when nested.
+    pub name: String,
+    pub read_only: bool,
 }
 
 impl ItemSummary {
@@ -114,6 +152,11 @@ impl ItemSummary {
             folder,
             uris: item.login.uris.iter().map(|u| u.uri.clone()).collect(),
             has_totp: !item.login.totp.is_empty(),
+            favorite: item.favorite,
+            archived: item.archived,
+            deleted: item.deleted,
+            organization: item.organization_id.clone(),
+            collections: item.collection_ids.clone(),
         }
     }
 }
@@ -138,11 +181,16 @@ pub enum Message {
     Event { account: String, event: Event },
     /// Another client added an account. Its state follows as events.
     AccountAdded { profile: Box<Profile> },
-    /// The answer to [`Request::List`]: the items and folders of the
-    /// unlocked accounts.
+    /// The answer to [`Request::List`]: the items (those in the trash
+    /// too), folders, organisations and collections of the unlocked
+    /// accounts.
     Items {
         items: Vec<ItemSummary>,
         folders: Vec<FolderSummary>,
+        #[serde(default)]
+        organizations: Vec<OrganizationSummary>,
+        #[serde(default)]
+        collections: Vec<CollectionSummary>,
     },
     /// The answer to [`Request::Get`].
     Item { account: String, item: Box<Item> },
@@ -162,6 +210,9 @@ pub enum Message {
     /// To a command-line client: the request waits for the user's OK in
     /// the app.
     Asking,
+    /// The settings file changed through [`Request::ChangeSetting`]: the
+    /// answer to it, and news for the apps, which read the file again.
+    SettingsChanged,
     /// The daemon is stopping.
     Closing,
 }
@@ -499,45 +550,18 @@ fn login_request_question(request: &AuthRequest, approve: bool, email: &str) -> 
     }
 }
 
+pub use crate::settings::LOCK_AFTER_SECONDS;
+
 /// Whether the user lets the command line read the vault (on by default).
 fn command_line_allowed(store: &Store) -> bool {
-    store
-        .read_settings()
-        .get("prefs")
-        .and_then(|p| p.get("cli_access"))
-        .and_then(serde_json::Value::as_bool)
-        .unwrap_or(true)
+    settings::Current::read(&store.read_settings()).cli_access
 }
-
-/// The "Lock after" choices of the settings, in seconds (`None`: only when
-/// Hushjar quits), indexed by the `lock_after` preference.
-pub const LOCK_AFTER_SECONDS: [Option<u64>; 7] = [
-    Some(60),
-    Some(5 * 60),
-    Some(15 * 60),
-    Some(30 * 60),
-    Some(60 * 60),
-    Some(4 * 60 * 60),
-    None,
-];
-
-/// The app's default "Lock after" choice: 15 minutes.
-const DEFAULT_LOCK_AFTER: usize = 2;
 
 /// How long the accounts may go unused before the daemon locks them, when
 /// no app is connected to do it.
 fn idle_limit(store: &Store) -> Option<Duration> {
-    let index = store
-        .read_settings()
-        .get("prefs")
-        .and_then(|p| p.get("lock_after"))
-        .and_then(serde_json::Value::as_u64)
-        .map_or(DEFAULT_LOCK_AFTER, |i| i as usize);
-    LOCK_AFTER_SECONDS
-        .get(index)
-        .copied()
-        .unwrap_or(LOCK_AFTER_SECONDS[DEFAULT_LOCK_AFTER])
-        .map(Duration::from_secs)
+    let index = settings::Current::read(&store.read_settings()).lock_after;
+    LOCK_AFTER_SECONDS[index].map(Duration::from_secs)
 }
 
 const CLI_OFF: &str = "Command-line access is turned off in Hushjar's settings";
@@ -545,18 +569,13 @@ const CLI_NO_APP: &str = "this needs your OK in Hushjar's window, which isn't op
      run huja unlock to use the account without asking";
 const CLI_REFUSED: &str = "not allowed in Hushjar's window";
 const CLI_UNANSWERED: &str = "no answer in Hushjar's window";
+const CLI_SETTING_NO_APP: &str = "this setting needs your OK in Hushjar's window, which isn't \
+     open, or the master password typed into huja unlock (after huja lock)";
 
 /// When the command line must ask the app before it reads or changes an
 /// item (default: never).
 fn command_line_asks(store: &Store) -> AskMode {
-    store
-        .read_settings()
-        .get("prefs")
-        .and_then(|p| p.get("cli_ask"))
-        .and_then(serde_json::Value::as_str)
-        .map_or(AskMode::Always, |text| {
-            AskMode::parse_or(text, AskMode::Always)
-        })
+    settings::Current::read(&store.read_settings()).cli_ask
 }
 
 /// A question waiting for the app's answer.
@@ -777,7 +796,8 @@ impl Dispatcher {
                 request,
                 key,
             } if allow => {
-                if self.cli_mode == AskMode::FirstTime {
+                // A settings change is never remembered.
+                if self.cli_mode == AskMode::FirstTime && !key.0.is_empty() {
                     self.cli_allowed.insert(key);
                 }
                 self.handle(client, request);
@@ -790,6 +810,9 @@ impl Dispatcher {
     /// app first. `None` when it was dealt with here.
     fn check_command_line(&mut self, client: ClientId, request: Request) -> Option<Request> {
         let app = self.subscribers.contains(&client);
+        if !app && matches!(request, Request::ChangeSetting(_)) {
+            return self.check_setting(client, request);
+        }
         let key = match &request {
             Request::List if !command_line_allowed(&self.store) => {
                 self.deny(client, &request, CLI_OFF);
@@ -806,6 +829,14 @@ impl Dispatcher {
                     (account.clone(), id.clone())
                 }
                 Command::CreateFolder(_) => (account.clone(), String::new()),
+                Command::Archive(id)
+                | Command::Unarchive(id)
+                | Command::MoveToOrganization { item: id, .. }
+                | Command::SetCollections { item: id, .. }
+                | Command::RemovePasskey { item: id, .. } => (account.clone(), id.clone()),
+                Command::RenameFolder { .. }
+                | Command::RenameFolderTree { .. }
+                | Command::DeleteFolder(_) => (account.clone(), String::new()),
                 Command::LogOut | Command::Remove | Command::SetPin { .. } | Command::RemovePin => {
                     (account.clone(), account_action(command).to_string())
                 }
@@ -843,6 +874,45 @@ impl Dispatcher {
             self.deny(client, &request, CLI_NO_APP);
             return None;
         }
+        self.ask_for_command_line(client, request, key);
+        None
+    }
+
+    /// A settings change from a command-line client: one that loosens the
+    /// protection the user chose (fewer questions, longer unlocked, the
+    /// agent or a key offered) needs the app's OK, whatever `cli_ask` says,
+    /// unless the master password of every unlocked account was typed
+    /// into the command line. Other changes go ahead.
+    fn check_setting(&mut self, client: ClientId, request: Request) -> Option<Request> {
+        let Request::ChangeSetting(setting) = &request else {
+            return Some(request);
+        };
+        if !command_line_allowed(&self.store) {
+            self.deny(client, &request, CLI_OFF);
+            return None;
+        }
+        let now = settings::Current::read(&self.store.read_settings());
+        let mut unlocked = self
+            .accounts
+            .iter()
+            .filter(|a| a.known.vault.is_some())
+            .peekable();
+        let vouched =
+            unlocked.peek().is_some() && unlocked.all(|a| self.vouched.contains(&a.profile.id));
+        if !setting.loosens(&now) || vouched {
+            return Some(request);
+        }
+        if self.subscribers.is_empty() {
+            self.deny(client, &request, CLI_SETTING_NO_APP);
+            return None;
+        }
+        self.ask_for_command_line(client, request, (String::new(), String::new()));
+        None
+    }
+
+    /// Puts a command-line request to the app; it is carried out once
+    /// allowed.
+    fn ask_for_command_line(&mut self, client: ClientId, request: Request, key: (String, String)) {
         let text = self.describe_command_line(&request);
         let details = self
             .pids
@@ -860,7 +930,6 @@ impl Dispatcher {
                 key,
             },
         });
-        None
     }
 
     /// The question about a command-line request, as the app shows it.
@@ -872,6 +941,20 @@ impl Dispatcher {
                 .and_then(|v| v.item(id))
                 .map(|i| format!("\u{201c}{}\u{201d}", i.name))
                 .unwrap_or_else(|| "an item".into())
+        };
+        let folder_name = |account: &str, id: &str| {
+            entry(account)
+                .and_then(|a| a.known.vault.as_ref())
+                .and_then(|v| v.folders.iter().find(|f| f.id == id))
+                .map(|f| format!("\u{201c}{}\u{201d}", f.name))
+                .unwrap_or_else(|| "a folder".into())
+        };
+        let organization_name = |account: &str, id: &str| {
+            entry(account)
+                .and_then(|a| a.known.vault.as_ref())
+                .and_then(|v| v.organizations.iter().find(|o| o.id == id))
+                .map(|o| format!("the organisation \u{201c}{}\u{201d}", o.name))
+                .unwrap_or_else(|| "an organisation".into())
         };
         let (account, what) = match request {
             Request::Get { account, id } => (account, format!("read {}", name(account, id))),
@@ -887,6 +970,33 @@ impl Dispatcher {
                     Command::CreateFolder(folder) => {
                         format!("create the folder \u{201c}{folder}\u{201d}")
                     }
+                    Command::Archive(id) => format!("archive {}", name(account, id)),
+                    Command::Unarchive(id) => {
+                        format!("take {} out of the archive", name(account, id))
+                    }
+                    Command::MoveToOrganization {
+                        item, organization, ..
+                    } => format!(
+                        "move {} to {}",
+                        name(account, item),
+                        organization_name(account, organization)
+                    ),
+                    Command::SetCollections { item, .. } => {
+                        format!("change the collections of {}", name(account, item))
+                    }
+                    Command::RemovePasskey { item, .. } => {
+                        format!("remove a passkey from {}", name(account, item))
+                    }
+                    Command::RenameFolder { id, name: new } => format!(
+                        "rename the folder {} to \u{201c}{new}\u{201d}",
+                        folder_name(account, id)
+                    ),
+                    Command::RenameFolderTree { old, new } => {
+                        format!("rename the folder \u{201c}{old}\u{201d} to \u{201c}{new}\u{201d}")
+                    }
+                    Command::DeleteFolder(id) => {
+                        format!("delete the folder {}", folder_name(account, id))
+                    }
                     Command::LogOut => "log out".into(),
                     Command::Remove => "remove the account from this computer".into(),
                     Command::SetPin { .. } => "set a PIN for unlocking".into(),
@@ -898,6 +1008,14 @@ impl Dispatcher {
                     _ => "use the vault".into(),
                 };
                 (account, what)
+            }
+            Request::ChangeSetting(setting) => {
+                let what = setting.describe(|id| {
+                    let (account, item) = id.split_once('/')?;
+                    let vault = entry(account)?.known.vault.as_ref()?;
+                    Some(vault.item(item)?.name.clone())
+                });
+                return format!("huja wants to {what}");
             }
             _ => return "huja wants to use the vault".into(),
         };
@@ -960,26 +1078,66 @@ impl Dispatcher {
         );
     }
 
-    fn list(&self) -> (Vec<ItemSummary>, Vec<FolderSummary>) {
+    fn list(&self) -> Message {
         let mut items = Vec::new();
         let mut folders = Vec::new();
+        let mut organizations = Vec::new();
+        let mut collections = Vec::new();
         for a in &self.accounts {
             if let Some(vault) = &a.known.vault {
+                let account = &a.profile.id;
                 folders.extend(vault.folders.iter().map(|f| FolderSummary {
-                    account: a.profile.id.clone(),
+                    account: account.clone(),
                     id: f.id.clone(),
                     name: f.name.clone(),
+                }));
+                organizations.extend(vault.organizations.iter().map(|o| OrganizationSummary {
+                    account: account.clone(),
+                    id: o.id.clone(),
+                    name: o.name.clone(),
+                }));
+                collections.extend(vault.collections.iter().map(|c| CollectionSummary {
+                    account: account.clone(),
+                    id: c.id.clone(),
+                    organization: c.organization_id.clone(),
+                    name: c.name.clone(),
+                    read_only: c.read_only,
                 }));
                 items.extend(
                     vault
                         .items
                         .iter()
-                        .filter(|i| !i.deleted)
-                        .map(|i| ItemSummary::new(&a.profile.id, vault, i)),
+                        .map(|i| ItemSummary::new(account, vault, i)),
                 );
             }
         }
-        (items, folders)
+        Message::Items {
+            items,
+            folders,
+            organizations,
+            collections,
+        }
+    }
+
+    /// Writes a settings change and tells whoever needs to know.
+    fn change_setting(&mut self, client: ClientId, setting: &Setting) {
+        let mut contents = self.store.read_settings();
+        let written = setting.apply(&mut contents).and_then(|()| {
+            self.store
+                .write_settings(&contents)
+                .map_err(|e| e.to_string())
+        });
+        if let Err(e) = written {
+            let message = format!("could not save the settings: {e}");
+            self.send(client, Message::Denied { message });
+            return;
+        }
+        self.ssh.reload(&self.store.read_settings());
+        self.offer_ssh_keys();
+        self.tell_subscribers(|| Message::SettingsChanged);
+        if !self.subscribers.contains(&client) {
+            self.send(client, Message::SettingsChanged);
+        }
     }
 
     fn get(&self, account: &str, id: &str) -> Result<Item, String> {
@@ -1083,10 +1241,14 @@ impl Dispatcher {
                 self.offer_ssh_keys();
             }
             Request::ForgetSshApprovals => self.ssh.bridge.forget_approvals(),
-            Request::Answer { id, allow } => self.answer_prompt(id, allow, CLI_REFUSED),
+            Request::Answer { id, allow } if self.subscribers.contains(&client) => {
+                self.answer_prompt(id, allow, CLI_REFUSED)
+            }
+            Request::Answer { .. } => {}
+            Request::ChangeSetting(setting) => self.change_setting(client, &setting),
             Request::List => {
-                let (items, folders) = self.list();
-                self.send(client, Message::Items { items, folders });
+                let list = self.list();
+                self.send(client, list);
             }
             Request::Get { account, id } => {
                 let message = match self.get(&account, &id) {
@@ -1594,26 +1756,24 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
-    fn sample_profile() -> Profile {
-        Profile {
-            id: "acc-1".into(),
-            email: "someone@example.invalid".into(),
-            server: hushjar_core::api::Server::parse("bitwarden.eu").unwrap(),
-            kdf: hushjar_core::crypto::Kdf::Pbkdf2 {
-                iterations: 600_000,
-            },
-            user_id: "u".into(),
-            encrypted_user_key: "2.x|y|z".into(),
-            encrypted_private_key: None,
-            device: hushjar_core::api::Device::new(),
-            tint: [1, 2, 3],
-        }
-    }
-
     /// A store with one (never unlocked) account, `acc-1`.
     fn store_with_account(cli_ask: &str) -> (Arc<Store>, std::path::PathBuf) {
         let (store, dir) = temp_store();
-        store.save_profile(&sample_profile()).unwrap();
+        store
+            .save_profile(&Profile {
+                id: "acc-1".into(),
+                email: "someone@example.invalid".into(),
+                server: hushjar_core::api::Server::parse("bitwarden.eu").unwrap(),
+                kdf: hushjar_core::crypto::Kdf::Pbkdf2 {
+                    iterations: 600_000,
+                },
+                user_id: "u".into(),
+                encrypted_user_key: "2.x|y|z".into(),
+                encrypted_private_key: None,
+                device: hushjar_core::api::Device::new(),
+                tint: [1, 2, 3],
+            })
+            .unwrap();
         store
             .write_settings(&serde_json::json!({"prefs": {"cli_ask": cli_ask}}))
             .unwrap();
@@ -1772,6 +1932,274 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    fn account_command(command: Command) -> Request {
+        Request::Account {
+            account: "acc-1".into(),
+            command,
+        }
+    }
+
+    fn failure(rx: &Receiver<Message>) -> String {
+        loop {
+            match rx.recv_timeout(Duration::from_secs(5)).unwrap() {
+                Message::Event {
+                    event: Event::Failed { message },
+                    ..
+                } => return message,
+                Message::Asking | Message::Event { .. } => continue,
+                _ => panic!("expected a failure"),
+            }
+        }
+    }
+
+    #[test]
+    fn item_and_folder_changes_ask_like_saves() {
+        let (store, dir) = store_with_account("every");
+        let daemon = Daemon::start_with(store, false);
+        let (app, app_rx) = daemon.connect();
+        app.send(Request::Subscribe);
+        let (cli, rx) = daemon.connect();
+        assert!(matches!(next(&rx), Message::Welcome { .. }));
+        let asked = [
+            (Command::Archive("item-1".into()), "archive an item"),
+            (
+                Command::Unarchive("item-1".into()),
+                "take an item out of the archive",
+            ),
+            (
+                Command::MoveToOrganization {
+                    item: "item-1".into(),
+                    organization: "org-1".into(),
+                    collections: vec!["c-1".into()],
+                },
+                "move an item to an organisation",
+            ),
+            (
+                Command::SetCollections {
+                    item: "item-1".into(),
+                    collections: vec!["c-1".into()],
+                },
+                "change the collections of an item",
+            ),
+            (
+                Command::RemovePasskey {
+                    item: "item-1".into(),
+                    credential: "cred".into(),
+                },
+                "remove a passkey from an item",
+            ),
+            (
+                Command::RenameFolder {
+                    id: "f-1".into(),
+                    name: "New".into(),
+                },
+                "rename the folder a folder to \u{201c}New\u{201d}",
+            ),
+            (
+                Command::RenameFolderTree {
+                    old: "Work".into(),
+                    new: "Job".into(),
+                },
+                "rename the folder \u{201c}Work\u{201d} to \u{201c}Job\u{201d}",
+            ),
+            (
+                Command::DeleteFolder("f-1".into()),
+                "delete the folder a folder",
+            ),
+            (Command::Restore("item-1".into()), "restore an item"),
+            (Command::Delete("item-1".into()), "delete an item for good"),
+        ];
+        for (command, what) in asked {
+            cli.send(account_command(command));
+            assert!(matches!(next(&rx), Message::Asking));
+            let (id, text) = ask_id(&app_rx);
+            assert_eq!(
+                text,
+                format!("huja wants to {what} (someone@example.invalid)")
+            );
+            app.send(Request::Answer { id, allow: false });
+            assert_eq!(failure(&rx), CLI_REFUSED);
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn only_an_app_answers_questions() {
+        let (store, dir) = store_with_account("every");
+        let daemon = Daemon::start_with(store, false);
+        let (app, app_rx) = daemon.connect();
+        app.send(Request::Subscribe);
+        let (cli, rx) = daemon.connect();
+        assert!(matches!(next(&rx), Message::Welcome { .. }));
+        cli.send(get("acc-1"));
+        assert!(matches!(next(&rx), Message::Asking));
+        let (id, _) = ask_id(&app_rx);
+        // The command line cannot allow its own request.
+        cli.send(Request::Answer { id, allow: true });
+        app.send(Request::Answer { id, allow: false });
+        assert_eq!(denied(next(&rx)), CLI_REFUSED);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    fn cli_ask(store: &Store) -> AskMode {
+        settings::Current::read(&store.read_settings()).cli_ask
+    }
+
+    #[test]
+    fn loosening_settings_needs_the_app() {
+        let (store, dir) = store_with_account("every");
+        let daemon = Daemon::start_with(store.clone(), false);
+        let (cli, rx) = daemon.connect();
+        assert!(matches!(next(&rx), Message::Welcome { .. }));
+        // Without the app: nobody can agree to fewer questions.
+        cli.send(Request::ChangeSetting(Setting::CliAsk(AskMode::Always)));
+        assert_eq!(denied(next(&rx)), CLI_SETTING_NO_APP);
+        assert_eq!(cli_ask(&store), AskMode::EveryTime);
+        // Locking sooner needs nobody's OK.
+        cli.send(Request::ChangeSetting(Setting::LockAfter(0)));
+        assert!(matches!(next(&rx), Message::SettingsChanged));
+        assert_eq!(idle_limit(&store), Some(Duration::from_secs(60)));
+
+        let (app, app_rx) = daemon.connect();
+        app.send(Request::Subscribe);
+        cli.send(Request::ChangeSetting(Setting::CliAsk(AskMode::Always)));
+        assert!(matches!(next(&rx), Message::Asking));
+        let (id, text) = ask_id(&app_rx);
+        assert_eq!(text, "huja wants to use items without asking");
+        app.send(Request::Answer { id, allow: false });
+        assert_eq!(denied(next(&rx)), CLI_REFUSED);
+        assert_eq!(cli_ask(&store), AskMode::EveryTime);
+
+        cli.send(Request::ChangeSetting(Setting::CliAsk(AskMode::Always)));
+        assert!(matches!(next(&rx), Message::Asking));
+        let (id, _) = ask_id(&app_rx);
+        app.send(Request::Answer { id, allow: true });
+        assert!(matches!(next(&rx), Message::SettingsChanged));
+        assert_eq!(cli_ask(&store), AskMode::Always);
+        // The app hears of it, to read the file again.
+        while !matches!(next(&app_rx), Message::SettingsChanged) {}
+
+        // Asking is not needed for items now, but loosening still asks.
+        cli.send(Request::ChangeSetting(Setting::SshDefault(AskMode::Always)));
+        assert!(matches!(next(&rx), Message::Asking));
+        let (id, text) = ask_id(&app_rx);
+        assert_eq!(text, "huja wants to let SSH keys be used without asking");
+        app.send(Request::Answer { id, allow: false });
+        assert_eq!(denied(next(&rx)), CLI_REFUSED);
+
+        // With command-line access off, nothing changes.
+        app.send(Request::ChangeSetting(Setting::CliAccess(false)));
+        while !matches!(next(&app_rx), Message::SettingsChanged) {}
+        cli.send(Request::ChangeSetting(Setting::LockAfter(0)));
+        assert_eq!(denied(next(&rx)), CLI_OFF);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_vouched_command_line_changes_settings_itself() {
+        let (store, dir) = store_with_account("every");
+        let daemon = Daemon::start_with(store.clone(), false);
+        let (cli, rx) = daemon.connect();
+        assert!(matches!(next(&rx), Message::Welcome { .. }));
+        let ClientInner::Local { id: client, .. } = &*cli.inner else {
+            unreachable!()
+        };
+        // Unlocked with the master password typed into the command line.
+        cli.command(
+            "acc-1",
+            Command::Unlock {
+                password: Zeroizing::new("typed".into()),
+            },
+        );
+        daemon
+            .input
+            .send(Input::Worker {
+                worker: 0,
+                origin: Some(*client),
+                event: Event::Unlocked {
+                    vault: Vault::default(),
+                    synced_at: None,
+                },
+            })
+            .unwrap();
+        cli.send(Request::ChangeSetting(Setting::CliAsk(AskMode::Always)));
+        assert!(matches!(next(&rx), Message::SettingsChanged));
+        assert_eq!(cli_ask(&store), AskMode::Always);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn lists_show_the_trash_and_organisations() {
+        let (store, dir) = store_with_account("always");
+        let daemon = Daemon::start_with(store, false);
+        let (cli, rx) = daemon.connect();
+        assert!(matches!(next(&rx), Message::Welcome { .. }));
+        let mut vault = Vault::default();
+        let mut kept = Item::new(ItemKind::Login, Some("org-1".into()), None);
+        kept.id = "item-1".into();
+        kept.collection_ids = vec!["c-1".into()];
+        kept.archived = true;
+        let mut trashed = Item::new(ItemKind::SecureNote, None, None);
+        trashed.id = "item-2".into();
+        trashed.deleted = true;
+        vault.items = vec![kept, trashed];
+        vault.organizations = vec![hushjar_core::vault::Organization {
+            id: "org-1".into(),
+            name: "Acme".into(),
+        }];
+        vault.collections = vec![hushjar_core::vault::Collection {
+            id: "c-1".into(),
+            organization_id: "org-1".into(),
+            name: "Team".into(),
+            read_only: true,
+        }];
+        daemon
+            .input
+            .send(Input::Worker {
+                worker: 0,
+                origin: None,
+                event: Event::Unlocked {
+                    vault,
+                    synced_at: None,
+                },
+            })
+            .unwrap();
+        cli.send(Request::List);
+        let Message::Items {
+            items,
+            organizations,
+            collections,
+            ..
+        } = next(&rx)
+        else {
+            panic!("expected the items");
+        };
+        assert_eq!(items.len(), 2);
+        assert!(items[0].archived && !items[0].deleted);
+        assert_eq!(items[0].organization.as_deref(), Some("org-1"));
+        assert_eq!(items[0].collections, ["c-1"]);
+        assert!(items[1].deleted);
+        assert_eq!(organizations[0].name, "Acme");
+        assert!(collections[0].read_only);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    fn sample_profile() -> Profile {
+        Profile {
+            id: "acc-1".into(),
+            email: "someone@example.invalid".into(),
+            server: hushjar_core::api::Server::parse("bitwarden.eu").unwrap(),
+            kdf: hushjar_core::crypto::Kdf::Pbkdf2 {
+                iterations: 600_000,
+            },
+            user_id: "u".into(),
+            encrypted_user_key: "2.x|y|z".into(),
+            encrypted_private_key: None,
+            device: hushjar_core::api::Device::new(),
+            tint: [1, 2, 3],
+        }
+    }
+
     fn id_of(client: &Client) -> ClientId {
         match &*client.inner {
             ClientInner::Local { id, .. } => *id,
@@ -1792,7 +2220,7 @@ mod tests {
         }
     }
 
-    fn failure(message: Message) -> String {
+    fn reply_failure(message: Message) -> String {
         match message {
             Message::Event {
                 event: Event::Failed { message },
@@ -1859,7 +2287,7 @@ mod tests {
                 format!("huja wants to {what} (someone@example.invalid)")
             );
             app.send(Request::Answer { id, allow: false });
-            assert_eq!(failure(next_reply(&rx)), CLI_REFUSED);
+            assert_eq!(reply_failure(next_reply(&rx)), CLI_REFUSED);
         }
         // Signing in, unlocking with a PIN, the fingerprint and the list of
         // login requests go to the worker unasked.
@@ -1869,7 +2297,7 @@ mod tests {
                 pin: Zeroizing::new("1234".into()),
             },
         );
-        assert!(failure(next_reply(&rx)).contains("PIN"));
+        assert!(reply_failure(next_reply(&rx)).contains("PIN"));
         // The question shows the phrase to compare with the other device.
         let mut request = login_request();
         request.public_key = "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA".into();
@@ -1910,7 +2338,7 @@ mod tests {
                 device: None,
             })),
         );
-        assert_eq!(failure(next_reply(&rx)), CLI_OFF);
+        assert_eq!(reply_failure(next_reply(&rx)), CLI_OFF);
         for command in [
             Command::StartDeviceLogin {
                 server,
@@ -1927,7 +2355,7 @@ mod tests {
             Command::RemovePin,
         ] {
             cli.command("acc-1", command);
-            assert_eq!(failure(next_reply(&rx)), CLI_OFF);
+            assert_eq!(reply_failure(next_reply(&rx)), CLI_OFF);
         }
         let _ = std::fs::remove_dir_all(dir);
     }
@@ -1986,7 +2414,7 @@ mod tests {
             })),
         );
         // The unreachable server fails the real attempt.
-        assert!(!failure(next_reply(&rx)).is_empty());
+        assert!(!reply_failure(next_reply(&rx)).is_empty());
         let mut profile = Profile {
             id: "acc-2".into(),
             email: "new@example.invalid".into(),

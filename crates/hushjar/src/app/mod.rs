@@ -722,6 +722,7 @@ fn handle_message(win: &AppWindow, st: &Shared, message: Message) {
         Message::SshStatus(status) => ssh_status(win, st, status),
         Message::Ask { id, text, details } => show_prompt(win, st, id, text, details),
         Message::AskDone { id } => prompt_done(win, st, id),
+        Message::SettingsChanged => reload_settings(win, st),
         Message::Show => {
             integration::set_window_visible(win, st, true);
         }
