@@ -386,6 +386,8 @@ pub(super) fn pin_state(
     }
 }
 
+pub(crate) const PIN_FORBIDDEN: &str = "Your organisation does not allow unlocking with a PIN";
+
 /// Sets a PIN. Without `persist` it lives only in this worker's memory.
 pub(super) fn set_pin(
     store: &Store,
@@ -400,6 +402,12 @@ pub(super) fn set_pin(
             message: "Unlock the account to set a PIN".into(),
         });
     };
+    // The app hides the choice; a command-line client is told here.
+    if s.policies().pin_unlock_disabled {
+        return emit(Event::Failed {
+            message: PIN_FORBIDDEN.into(),
+        });
+    }
     match s.enable_pin(store, pin, persist) {
         Ok(unlock) => {
             kept.held_pin = (!persist).then_some(unlock);

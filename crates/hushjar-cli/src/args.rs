@@ -156,6 +156,8 @@ pub enum Cmd {
     Settings(SettingsCmd),
     /// Attachments, export and import, Sends.
     Files(FilesCmd),
+    /// Signing in, logging out, PINs and login requests (see `accounts`).
+    Account(crate::accounts::AccountCmd),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -171,7 +173,19 @@ Usage: huja <command> [options]
 Commands:
   status                      list the accounts and whether they are unlocked
   unlocked                    exit 0 if an account is unlocked, 1 if not
-  unlock                      unlock the locked accounts
+  unlock [--password-stdin | --pin-stdin | --pin]
+                              unlock the locked accounts (with a PIN: one account)
+  login [--server S --email E] [--password-stdin] [--code C --method M]
+      [--remember] [--new-device-code C] [--security-key] [--approve-from-device]
+                              add an account, or sign one in again (--account A)
+  logout                      log out: lock and forget the offline copy
+  remove-account              remove an account from this computer (--account A)
+  fingerprint                 print the account's fingerprint phrase
+  pin set [--pin-stdin] [--persist] | pin remove
+                              set or remove the account's PIN for unlocking
+  login-requests              list other devices' login requests
+  approve-login ID | deny-login ID
+                              answer another device's login request
   lock                        lock the accounts
   sync                        sync the unlocked accounts with their servers
   list [--fields F,..] [--archived]
@@ -329,8 +343,8 @@ fn spec(command: &str) -> Option<Spec> {
     };
     const GENERATE: [&str; 4] = ["no-symbols", "only-numbers", "nonconfusables", "diceware"];
     Some(match command {
-        "help" | "usage" | "version" | "daemon" | "status" | "unlocked" | "unlock" | "lock"
-        | "sync" | "stop-agent" => plain((0, 0)),
+        "help" | "usage" | "version" | "daemon" | "status" | "unlocked" | "lock" | "sync"
+        | "stop-agent" => plain((0, 0)),
         "list" => Spec {
             values: &["fields"],
             flags: &["archived"],
@@ -377,7 +391,7 @@ fn spec(command: &str) -> Option<Spec> {
         },
         "add" => crate::item_args::ADD,
         "edit" => crate::item_args::EDIT,
-        _ => return None,
+        other => return crate::accounts::spec(other),
     })
 }
 
@@ -591,7 +605,6 @@ pub fn parse(tokens: &[String]) -> Result<Args, Error> {
         "daemon" => Cmd::Daemon,
         "status" => Cmd::Status,
         "unlocked" => Cmd::Unlocked,
-        "unlock" => Cmd::Unlock,
         "lock" => Cmd::Lock,
         "sync" => Cmd::Sync,
         "stop-agent" => Cmd::StopAgent,
@@ -689,7 +702,7 @@ pub fn parse(tokens: &[String]) -> Result<Args, Error> {
             }
             Cmd::Add { kind, values }
         }
-        _ => Cmd::Help,
+        other => crate::accounts::parse(other, &p)?,
     };
     Ok(Args { account, cmd })
 }

@@ -2,6 +2,7 @@
 //! Hushjar daemon, starting it when needed; `huja daemon` runs the daemon
 //! itself, so it works with and without the desktop app.
 
+mod accounts;
 mod args;
 mod commands;
 mod conn;

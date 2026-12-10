@@ -53,10 +53,12 @@ For Linux, Windows and macOS.
 ## Command line
 
 `huja` comes with Hushjar and shares its unlocked accounts. It never opens
-an editor or asks a question, so scripts and agents can use it; only
-`huja unlock` asks for your master password.
+an editor, and asks questions only on a terminal (`huja unlock` and
+`huja login` ask for your master password), so scripts and agents can use
+it.
 
 ```sh
+huja login --server vault.example.com --email sam@example.com   # adds an account; asks for what it needs
 huja unlock                    # asks for the master password
 huja get github.com            # the password of the login for github.com
 huja get GitHub --field username
@@ -73,6 +75,7 @@ huja attachment get Router backup.cfg > backup.cfg
 huja import chrome-passwords.csv
 printf 'Guest network: honeycomb\n' | huja send add --text-stdin --name Wi-Fi   # prints the link
 huja lock
+huja login-requests            # other devices asking to log in; huja approve-login ID
 ```
 
 When the app isn't running, `huja` starts a background service that keeps the

@@ -65,7 +65,7 @@ Requests (`hushjar_daemon::daemon::Request`):
 | Request | Answer |
 |---|---|
 | (connecting) | `Welcome`: the accounts, whether each is unlocked, whether an app is connected |
-| `Account { account, command }` | the worker's events; the empty account is this client's sign-in worker |
+| `Account { account, command }` | the worker's events; the empty account is this client's sign-in worker (see "Signing in" below) |
 | `NewSignIn` | starts a fresh sign-in worker for this client |
 | `CancelSecurityKey` | stops this client's wait for a security key |
 | `Subscribe` | every account's state, replayed as events, then all changes |
@@ -87,6 +87,20 @@ setting (the app reads the file again, so its next save keeps the
 change); a command-line client whose request waits for the user's answer
 gets `Asking`.
 
+## Signing in
+
+A sign-in command for a client's sign-in worker (`SignIn`,
+`SendEmailCode`, `ResendNewDeviceCode`, `StartDeviceLogin`) that names no
+device gets the device the daemon keeps for that server and email, made on
+first use and kept until 10 minutes after its last use (or until the
+sign-in succeeds; a daemon restart forgets it). New-device codes and
+emailed two-step codes belong to the device that asked for them, so a
+second `huja login` run, with the code the first one had sent, signs in as
+the same device. The app names its device itself and is not affected.
+
+When a client goes away, its security key wait is cancelled and a login
+request it started for a saved account is dropped.
+
 ## Command-line access
 
 Clients that did not subscribe are the command line. With command-line
@@ -96,21 +110,36 @@ restore, delete, archive, unarchive, move to an organisation, collections,
 passkey removal), folder changes (new, rename, delete), the commands for
 attachments (save, attach, delete), exports, imports (parsing the file
 too: it may be encrypted with the account's key) and Sends (save, create
-with a file, delete) are turned down, and so are `ChangeSetting` requests.
+with a file, delete) are turned down, and so are `ChangeSetting` requests,
+`NewSignIn` and these account commands: signing in (`SignIn`,
+`SendEmailCode`, `ResendNewDeviceCode`, `StartDeviceLogin`,
+`PollDeviceLogin`, `FinishDeviceLogin`), `UnlockWithPin`,
+`AccountFingerprint`, `CheckLoginRequests`, `LogOut`, `Remove`, `SetPin`,
+`RemovePin` and `AnswerLoginRequest`.
 
 With it on, "Ask before huja uses an item" (`cli_ask`: `always` = never
 ask, the default; `first`; `every`) decides whether `Get`, `GetSend`, item
-and folder changes and those commands wait for the user's OK in the app.
-The question names the item, the
-account and the program that asked, with what started it. "First time"
-remembers each item until its account locks. Without an app, a request
-that needs asking is turned down.
+and folder changes, those commands and the account changes `LogOut`,
+`Remove`, `SetPin`, `RemovePin` and `AnswerLoginRequest` wait for the
+user's OK in the app. The question names the item or the change ("huja
+wants to log out (email)", "huja wants to approve a login from Linux at
+192.0.2.4, fingerprint phrase …"), the account and the program that
+asked, with what started it. "First time" remembers each item, or each
+kind of account change, until its account locks. Without an app, a
+request that needs asking is turned down.
+
+Signing in, unlocking with a PIN, the fingerprint phrase and the list of
+login requests never ask: signing in and unlocking take the master
+password, the PIN or another device's approval, and the other two hold no
+secrets.
 
 Typing the master password into `huja` vouches for the account: once
-`huja` has unlocked it, or checked the password of an account the app had
-unlocked (`huja unlock` does this when the account asks), the command line
-uses it without asking until it locks. So `huja` works entirely over SSH,
-without the app. `List` and `Sends` never ask: they have no secrets.
+`huja` has unlocked it, signed it in, or checked the password of an
+account the app had unlocked (`huja unlock` does this when the account
+asks), the command line uses it without asking until it locks. So `huja`
+works entirely over SSH, without the app. A PIN, or another device's
+approval, does not vouch. `List` and `Sends` never ask: they have no
+secrets.
 
 Some requests from the command line are turned down whatever the
 settings:
@@ -150,7 +179,8 @@ daemon then sends:
 - **Vault changes a client made** (saved, changed, imported, Send saved,
   item actions) to that client as they are; the other subscribers get
   `Refreshed` with the new vault, so the app does not mistake `huja`'s save
-  for the end of its own edit.
+  for the end of its own edit. A saved account signed in again gives the
+  others `Unlocked`.
 
 Clients that did not subscribe (`huja`) get events with the vault left out:
 they ask for what they need with `List` and `Get`.

@@ -12,7 +12,7 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use hushjar_core::api::TwoFactorProvider;
+use hushjar_core::api::{AuthRequest, Device, Server, TwoFactorProvider};
 use hushjar_core::policy::Policies;
 use hushjar_core::store::{Profile, Store};
 use hushjar_core::vault::{Item, ItemKind, Vault};
@@ -34,7 +34,10 @@ pub type ClientId = u64;
 #[derive(Serialize, Deserialize)]
 pub enum Request {
     /// A command for an account's worker. The empty account is this
-    /// client's sign-in worker, for adding an account.
+    /// client's sign-in worker, for adding an account. A sign-in command
+    /// for it without a device signs in as the device the daemon keeps for
+    /// that server and email (for [`SIGN_IN_DEVICE_KEPT`] after its last
+    /// use), so that separate `huja login` runs continue one sign-in.
     Account { account: String, command: Command },
     /// Starts a fresh sign-in worker for this client, replacing any it had.
     NewSignIn,
@@ -451,6 +454,119 @@ fn without_vault(event: Event) -> Event {
     }
 }
 
+/// How long the daemon keeps the device of a sign-in that named none
+/// after its last use: a new-device code or an emailed two-step code asked
+/// for by one `huja login` must be used by the next as the same device.
+pub const SIGN_IN_DEVICE_KEPT: Duration = Duration::from_secs(10 * 60);
+
+/// The devices of sign-ins that named none, by (server, email), with when
+/// each was last used.
+#[derive(Default)]
+struct SignInDevices(HashMap<(String, String), (Device, Instant)>);
+
+impl SignInDevices {
+    fn key(server: &Server, email: &str) -> (String, String) {
+        (
+            server.api.to_ascii_lowercase(),
+            hushjar_core::crypto::normalize_email(email),
+        )
+    }
+
+    /// Gives a sign-in command that names no device the one kept for its
+    /// server and email, or a new one that is kept from now on.
+    fn fill(&mut self, command: &mut Command, now: Instant) {
+        let (server, email, device) = match command {
+            Command::SignIn(request) | Command::ResendNewDeviceCode(request) => {
+                (&request.server, &request.email, &mut request.device)
+            }
+            Command::SendEmailCode {
+                server,
+                email,
+                device,
+                ..
+            }
+            | Command::StartDeviceLogin {
+                server,
+                email,
+                device,
+            } => (&*server, &*email, device),
+            _ => return,
+        };
+        if device.is_some() {
+            return;
+        }
+        self.0
+            .retain(|_, (_, used)| now.saturating_duration_since(*used) < SIGN_IN_DEVICE_KEPT);
+        let kept = self
+            .0
+            .entry(Self::key(server, email))
+            .or_insert_with(|| (Device::new(), now));
+        kept.1 = now;
+        *device = Some(kept.0.clone());
+    }
+
+    /// The sign-in finished: its device is the account's now.
+    fn forget(&mut self, server: &Server, email: &str) {
+        self.0.remove(&Self::key(server, email));
+    }
+}
+
+/// The command line's account commands that need command-line access but
+/// not the app's OK: signing in takes the master password (or another
+/// device's approval), unlocking with a PIN takes the PIN, and the
+/// fingerprint phrase and the list of login requests hold no secrets.
+fn needs_access(command: &Command) -> bool {
+    matches!(
+        command,
+        Command::SignIn(_)
+            | Command::SendEmailCode { .. }
+            | Command::ResendNewDeviceCode(_)
+            | Command::StartDeviceLogin { .. }
+            | Command::PollDeviceLogin
+            | Command::FinishDeviceLogin { .. }
+            | Command::UnlockWithPin { .. }
+            | Command::AccountFingerprint
+            | Command::CheckLoginRequests
+    )
+}
+
+/// What "first time" remembers for an account-wide change, in place of an
+/// item ID (which these can never be).
+fn account_action(command: &Command) -> &'static str {
+    match command {
+        Command::LogOut => "account:log-out",
+        Command::Remove => "account:remove",
+        Command::SetPin { .. } => "account:set-pin",
+        Command::RemovePin => "account:remove-pin",
+        _ => "account:other",
+    }
+}
+
+/// "approve a login from Linux at 192.0.2.4 (phrase: ...)".
+fn login_request_question(request: &AuthRequest, approve: bool, email: &str) -> String {
+    let device = match request.device_type.trim() {
+        "" => "a device",
+        name => name,
+    };
+    let from = match request.ip_address.trim() {
+        "" => device.to_string(),
+        ip => format!("{device} at {ip}"),
+    };
+    let verb = if approve { "approve" } else { "deny" };
+    let phrase = hushjar_core::session::request_public_key(request)
+        .ok()
+        .filter(|der| !der.is_empty())
+        .map(|der| {
+            hushjar_core::fingerprint::phrase(&hushjar_core::crypto::normalize_email(email), &der)
+        })
+        .unwrap_or_default();
+    if phrase.is_empty() {
+        format!("{verb} a login from {from}")
+    } else {
+        format!("{verb} a login from {from}, fingerprint phrase \u{201c}{phrase}\u{201d}")
+    }
+}
+
 pub use crate::settings::LOCK_AFTER_SECONDS;
 
 /// Whether the user lets the command line read the vault (on by default).
@@ -523,6 +639,15 @@ struct Dispatcher {
     /// Accounts whose master password was typed into the command line
     /// since they unlocked: it may use them without asking.
     vouched: HashSet<String>,
+    /// (client, account) whose last unlocking command carried the master
+    /// password (the empty account: the client's sign-in worker). Only
+    /// those unlocks vouch; a PIN or another device's approval does not.
+    typed_password: HashSet<(ClientId, String)>,
+    /// Devices for sign-ins that named none.
+    sign_in_devices: SignInDevices,
+    /// The account whose worker runs a client's login with another device,
+    /// to cancel it when the client goes away.
+    device_logins: HashMap<ClientId, String>,
     /// (account, item) the user allowed the command line, for "first
     /// time"; and the mode they were allowed under.
     cli_allowed: HashSet<(String, String)>,
@@ -580,7 +705,16 @@ impl Dispatcher {
         self.sign_ins.remove(&client);
         self.subscribers.remove(&client);
         self.apps.store(self.subscribers.len(), Ordering::SeqCst);
-        self.key_cancels.remove(&client);
+        // A security key wait or a login request nobody waits for ends.
+        if let Some(cancel) = self.key_cancels.remove(&client) {
+            cancel.cancel();
+        }
+        if let Some(account) = self.device_logins.remove(&client)
+            && let Some(entry) = self.accounts.iter().find(|a| a.profile.id == account)
+        {
+            entry.worker.send(Command::CancelDeviceLogin);
+        }
+        self.typed_password.retain(|(c, _)| *c != client);
         self.pids.remove(&client);
         self.forget_password_typed(Some(client), None);
         // Nobody is left to answer; and nobody waits for what this client
@@ -705,6 +839,10 @@ impl Dispatcher {
                 self.deny(client, &request, CLI_OFF);
                 return None;
             }
+            Request::NewSignIn if !app && !command_line_allowed(&self.store) => {
+                self.deny(client, &request, CLI_OFF);
+                return None;
+            }
             Request::Get { account, id } | Request::GetSend { account, id } => {
                 (account.clone(), id.clone())
             }
@@ -722,6 +860,19 @@ impl Dispatcher {
                 Command::RenameFolder { .. }
                 | Command::RenameFolderTree { .. }
                 | Command::DeleteFolder(_) => (account.clone(), String::new()),
+                Command::LogOut | Command::Remove | Command::SetPin { .. } | Command::RemovePin => {
+                    (account.clone(), account_action(command).to_string())
+                }
+                Command::AnswerLoginRequest { request, .. } => {
+                    (account.clone(), request.id.clone())
+                }
+                command if needs_access(command) => {
+                    if !command_line_allowed(&self.store) {
+                        self.deny(client, &request, CLI_OFF);
+                        return None;
+                    }
+                    return Some(request);
+                }
                 command => match files::gate_key(command) {
                     Some(id) => (account.clone(), id),
                     None => return Some(request),
@@ -879,6 +1030,14 @@ impl Dispatcher {
                     }
                     Command::DeleteFolder(id) => {
                         format!("delete the folder {}", folder_name(account, id))
+                    }
+                    Command::LogOut => "log out".into(),
+                    Command::Remove => "remove the account from this computer".into(),
+                    Command::SetPin { .. } => "set a PIN for unlocking".into(),
+                    Command::RemovePin => "remove the PIN".into(),
+                    Command::AnswerLoginRequest { request, approve } => {
+                        let email = entry(account).map(|a| a.profile.email.as_str());
+                        login_request_question(request, *approve, email.unwrap_or_default())
                     }
                     command => self
                         .describe_files(account, command)
@@ -1054,7 +1213,9 @@ impl Dispatcher {
                 {
                     self.key_cancels.insert(client, cancel.clone());
                 }
+                self.note_command(client, &account, &command);
                 if account.is_empty() {
+                    self.sign_in_devices.fill(&mut command, Instant::now());
                     if !self.sign_ins.contains_key(&client) {
                         let worker = self.spawn_worker(None);
                         self.sign_ins.insert(client, worker);
@@ -1163,6 +1324,12 @@ impl Dispatcher {
             .map(|(client, _)| *client);
         if let Some(client) = signing_in {
             if let Event::SignedIn { profile, .. } = &event {
+                self.sign_in_devices.forget(&profile.server, &profile.email);
+                if self.typed_password.contains(&(client, String::new()))
+                    && !self.subscribers.contains(&client)
+                {
+                    self.vouched.insert(profile.id.clone());
+                }
                 self.adopt(client, (**profile).clone(), &event);
             }
             self.send_event(client, "", event);
@@ -1207,7 +1374,15 @@ impl Dispatcher {
                 if let Some(vault) = vault_of(&event) {
                     for client in everyone.into_iter().filter(|c| *c != origin) {
                         let vault = vault.clone();
-                        self.send_event(client, &account, Event::Refreshed { vault });
+                        // An account signed in again is unlocked for the others.
+                        let news = match &event {
+                            Event::SignedIn { synced_at, .. } => Event::Unlocked {
+                                vault,
+                                synced_at: *synced_at,
+                            },
+                            _ => Event::Refreshed { vault },
+                        };
+                        self.send_event(client, &account, news);
                     }
                 }
                 self.send_event(origin, &account, event);
@@ -1215,17 +1390,50 @@ impl Dispatcher {
         }
     }
 
-    /// A master password typed into the command line (to unlock, or to
-    /// vouch for an unlocked account) lets it use the account without
-    /// asking, until the account locks.
+    /// Remembers what a client's command means for vouching and for
+    /// cleaning up after it: whether it unlocks with the master password,
+    /// and which account's worker runs its login with another device.
+    fn note_command(&mut self, client: ClientId, account: &str, command: &Command) {
+        let key = (client, account.to_string());
+        match command {
+            Command::Unlock { .. }
+            | Command::VerifyPassword { .. }
+            | Command::Reconnect { .. }
+            | Command::SignIn(_) => {
+                self.typed_password.insert(key);
+            }
+            Command::UnlockWithPin { .. }
+            | Command::UnlockWithUserKey(_)
+            | Command::PollDeviceLogin
+            | Command::FinishDeviceLogin { .. } => {
+                self.typed_password.remove(&key);
+            }
+            Command::StartDeviceLogin { .. } => {
+                self.typed_password.remove(&key);
+                if !account.is_empty() {
+                    self.device_logins.insert(client, account.to_string());
+                }
+            }
+            Command::CancelDeviceLogin => {
+                self.device_logins.remove(&client);
+            }
+            _ => {}
+        }
+    }
+
+    /// A master password typed into the command line (to unlock, sign in,
+    /// or vouch for an unlocked account) lets it use the account without
+    /// asking, until the account locks. A PIN does not.
     fn learn_vouching(&mut self, account: &str, origin: Origin, event: &Event) {
         match event {
-            Event::Unlocked { .. } | Event::PasswordVerified => {
+            Event::Unlocked { .. } | Event::PasswordVerified | Event::SignedIn { .. } => {
                 if let Some(c) = origin
                     && self.clients.contains_key(&c)
                     && !self.subscribers.contains(&c)
                 {
-                    self.vouched.insert(account.to_string());
+                    if self.typed_password.contains(&(c, account.to_string())) {
+                        self.vouched.insert(account.to_string());
+                    }
                     if matches!(event, Event::PasswordVerified) {
                         self.note_password_typed(c, account);
                     }
@@ -1400,6 +1608,9 @@ impl Daemon {
             next_prompt: 1,
             pids: HashMap::new(),
             vouched: HashSet::new(),
+            typed_password: HashSet::new(),
+            sign_in_devices: SignInDevices::default(),
+            device_logins: HashMap::new(),
             cli_allowed: HashSet::new(),
             cli_mode: AskMode::Always,
             export_verified: HashMap::new(),
@@ -1543,6 +1754,7 @@ impl Client {
 mod tests {
     use super::*;
     use crate::exchange::{ExportFormat, ExportScope};
+    use zeroize::Zeroizing;
 
     #[test]
     fn answers_stay_with_the_client_that_asked() {
@@ -1745,15 +1957,19 @@ mod tests {
         app.send(Request::Subscribe);
         let (cli, rx) = daemon.connect();
         assert!(matches!(next(&rx), Message::Welcome { .. }));
-        let id_of = |client: &Client| match &*client.inner {
-            ClientInner::Local { id, .. } => *id,
-            ClientInner::Remote(_) => unreachable!(),
-        };
         let worker = |origin, event| Input::Worker {
             worker: 0,
             origin: Some(origin),
             event,
         };
+        // huja asks the worker to check a typed password; the worker says
+        // it was right.
+        cli.command(
+            "acc-1",
+            Command::VerifyPassword {
+                password: Zeroizing::new("typed".into()),
+            },
+        );
         let verified = worker(id_of(&cli), Event::PasswordVerified);
         daemon.input.send(verified).unwrap();
         cli.send(get("acc-1"));
@@ -1946,6 +2162,12 @@ mod tests {
             unreachable!()
         };
         // Unlocked with the master password typed into the command line.
+        cli.command(
+            "acc-1",
+            Command::Unlock {
+                password: Zeroizing::new("typed".into()),
+            },
+        );
         daemon
             .input
             .send(Input::Worker {
@@ -2075,6 +2297,12 @@ mod tests {
         assert_eq!(transfer_failure(&rx), files::EXPORT_NEEDS_PASSWORD);
         // Typed into huja: the export goes to the worker without asking
         // (the password vouches), and finds the account locked.
+        cli.command(
+            "acc-1",
+            Command::VerifyPassword {
+                password: Zeroizing::new("typed".into()),
+            },
+        );
         let verified = from_worker(Some(client_id(&cli)), Event::PasswordVerified);
         daemon.input.send(verified).unwrap();
         cli.send(export(ExportFormat::Csv));
@@ -2254,6 +2482,391 @@ mod tests {
         });
         assert_eq!(denied(next(&rx)), CLI_OFF);
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    fn sample_profile() -> Profile {
+        Profile {
+            id: "acc-1".into(),
+            email: "someone@example.invalid".into(),
+            server: hushjar_core::api::Server::parse("bitwarden.eu").unwrap(),
+            kdf: hushjar_core::crypto::Kdf::Pbkdf2 {
+                iterations: 600_000,
+            },
+            user_id: "u".into(),
+            encrypted_user_key: "2.x|y|z".into(),
+            encrypted_private_key: None,
+            device: hushjar_core::api::Device::new(),
+            tint: [1, 2, 3],
+        }
+    }
+
+    fn id_of(client: &Client) -> ClientId {
+        match &*client.inner {
+            ClientInner::Local { id, .. } => *id,
+            ClientInner::Remote(_) => unreachable!(),
+        }
+    }
+
+    /// The next message, skipping the worker's PIN state reports.
+    fn next_reply(rx: &Receiver<Message>) -> Message {
+        loop {
+            match rx.recv_timeout(Duration::from_secs(10)).unwrap() {
+                Message::Event {
+                    event: Event::PinState { .. } | Event::Policies(_),
+                    ..
+                } => continue,
+                message => return message,
+            }
+        }
+    }
+
+    fn reply_failure(message: Message) -> String {
+        match message {
+            Message::Event {
+                event: Event::Failed { message },
+                ..
+            } => message,
+            Message::Asking => panic!("expected a failure, got Asking"),
+            _ => panic!("expected a failure"),
+        }
+    }
+
+    fn login_request() -> AuthRequest {
+        AuthRequest {
+            id: "request-1".into(),
+            public_key: String::new(),
+            device_type: "Linux".into(),
+            ip_address: "192.0.2.4".into(),
+            created: String::new(),
+            key: None,
+            master_password_hash: None,
+            approved: None,
+        }
+    }
+
+    #[test]
+    fn account_changes_from_the_command_line_ask() {
+        let (store, dir) = store_with_account("every");
+        let daemon = Daemon::start_with(store, false);
+        let (app, app_rx) = daemon.connect();
+        app.send(Request::Subscribe);
+        let (cli, rx) = daemon.connect();
+        assert!(matches!(next(&rx), Message::Welcome { .. }));
+        let asked = [
+            (Command::LogOut, "log out"),
+            (Command::Remove, "remove the account from this computer"),
+            (
+                Command::SetPin {
+                    pin: Zeroizing::new("1234".into()),
+                    persist: false,
+                },
+                "set a PIN for unlocking",
+            ),
+            (Command::RemovePin, "remove the PIN"),
+            (
+                Command::AnswerLoginRequest {
+                    request: Box::new(login_request()),
+                    approve: true,
+                },
+                "approve a login from Linux at 192.0.2.4",
+            ),
+            (
+                Command::AnswerLoginRequest {
+                    request: Box::new(login_request()),
+                    approve: false,
+                },
+                "deny a login from Linux at 192.0.2.4",
+            ),
+        ];
+        for (command, what) in asked {
+            cli.command("acc-1", command);
+            assert!(matches!(next_reply(&rx), Message::Asking), "{what}");
+            let (id, text) = ask_id(&app_rx);
+            assert_eq!(
+                text,
+                format!("huja wants to {what} (someone@example.invalid)")
+            );
+            app.send(Request::Answer { id, allow: false });
+            assert_eq!(reply_failure(next_reply(&rx)), CLI_REFUSED);
+        }
+        // Signing in, unlocking with a PIN, the fingerprint and the list of
+        // login requests go to the worker unasked.
+        cli.command(
+            "acc-1",
+            Command::UnlockWithPin {
+                pin: Zeroizing::new("1234".into()),
+            },
+        );
+        assert!(reply_failure(next_reply(&rx)).contains("PIN"));
+        // The question shows the phrase to compare with the other device.
+        let mut request = login_request();
+        request.public_key = "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA".into();
+        cli.command(
+            "acc-1",
+            Command::AnswerLoginRequest {
+                request: Box::new(request),
+                approve: true,
+            },
+        );
+        assert!(matches!(next_reply(&rx), Message::Asking));
+        let (_, text) = ask_id(&app_rx);
+        assert!(text.contains("fingerprint phrase \u{201c}"), "{text}");
+        drop(app);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn command_line_access_off_turns_accounts_away() {
+        let (store, dir) = store_with_account("always");
+        store
+            .write_settings(&serde_json::json!({"prefs": {"cli_access": false}}))
+            .unwrap();
+        let daemon = Daemon::start_with(store, false);
+        let (cli, rx) = daemon.connect();
+        assert!(matches!(next(&rx), Message::Welcome { .. }));
+        cli.send(Request::NewSignIn);
+        assert_eq!(denied(next_reply(&rx)), CLI_OFF);
+        let server = Server::parse("http://127.0.0.1:1").unwrap();
+        cli.command(
+            "",
+            Command::SignIn(Box::new(crate::worker::SignInRequest {
+                server: server.clone(),
+                email: "someone@example.invalid".into(),
+                password: Zeroizing::new("pw".into()),
+                second: None,
+                new_device_code: None,
+                device: None,
+            })),
+        );
+        assert_eq!(reply_failure(next_reply(&rx)), CLI_OFF);
+        for command in [
+            Command::StartDeviceLogin {
+                server,
+                email: "someone@example.invalid".into(),
+                device: None,
+            },
+            Command::UnlockWithPin {
+                pin: Zeroizing::new("1234".into()),
+            },
+            Command::AccountFingerprint,
+            Command::CheckLoginRequests,
+            Command::LogOut,
+            Command::Remove,
+            Command::RemovePin,
+        ] {
+            cli.command("acc-1", command);
+            assert_eq!(reply_failure(next_reply(&rx)), CLI_OFF);
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_typed_password_vouches_and_a_pin_or_device_does_not() {
+        let (store, dir) = store_with_account("every");
+        let daemon = Daemon::start_with(store, false);
+        let (app, app_rx) = daemon.connect();
+        app.send(Request::Subscribe);
+        let (cli, rx) = daemon.connect();
+        assert!(matches!(next(&rx), Message::Welcome { .. }));
+        let event = |origin, worker, event| Input::Worker {
+            worker,
+            origin: Some(origin),
+            event,
+        };
+        let unlocked = || Event::Unlocked {
+            vault: Vault::default(),
+            synced_at: None,
+        };
+        // Unlocked with a PIN: huja still asks.
+        cli.command(
+            "acc-1",
+            Command::UnlockWithPin {
+                pin: Zeroizing::new("1234".into()),
+            },
+        );
+        daemon
+            .input
+            .send(event(id_of(&cli), 0, unlocked()))
+            .unwrap();
+        cli.send(get("acc-1"));
+        loop {
+            match next_reply(&rx) {
+                Message::Asking => break,
+                Message::Event { .. } => continue,
+                _ => panic!("expected Asking"),
+            }
+        }
+        let (id, _) = ask_id(&app_rx);
+        app.send(Request::Answer { id, allow: false });
+        assert_eq!(denied(next(&rx)), CLI_REFUSED);
+
+        // A new account signed in with the master password is vouched for.
+        cli.send(Request::NewSignIn);
+        cli.command(
+            "",
+            Command::SignIn(Box::new(crate::worker::SignInRequest {
+                server: Server::parse("http://127.0.0.1:1").unwrap(),
+                email: "new@example.invalid".into(),
+                password: Zeroizing::new("pw".into()),
+                second: None,
+                new_device_code: None,
+                device: None,
+            })),
+        );
+        // The unreachable server fails the real attempt.
+        assert!(!reply_failure(next_reply(&rx)).is_empty());
+        let mut profile = Profile {
+            id: "acc-2".into(),
+            email: "new@example.invalid".into(),
+            ..sample_profile()
+        };
+        profile.server = Server::parse("http://127.0.0.1:1").unwrap();
+        let signed_in = Event::SignedIn {
+            profile: Box::new(profile),
+            vault: Vault::default(),
+            synced_at: None,
+        };
+        // Worker 1 is the sign-in worker NewSignIn started.
+        daemon.input.send(event(id_of(&cli), 1, signed_in)).unwrap();
+        cli.send(get("acc-2"));
+        assert_eq!(denied(next(&rx)), "No such item");
+        drop(app);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn an_account_signed_in_again_is_unlocked_for_the_others() {
+        let (store, dir) = store_with_account("always");
+        let daemon = Daemon::start_with(store, false);
+        let (app, app_rx) = daemon.connect();
+        app.send(Request::Subscribe);
+        let (cli, rx) = daemon.connect();
+        assert!(matches!(next(&rx), Message::Welcome { .. }));
+        daemon
+            .input
+            .send(Input::Worker {
+                worker: 0,
+                origin: Some(id_of(&cli)),
+                event: Event::SignedIn {
+                    profile: Box::new(sample_profile()),
+                    vault: Vault::default(),
+                    synced_at: Some(7),
+                },
+            })
+            .unwrap();
+        assert!(matches!(
+            next_reply(&rx),
+            Message::Event {
+                event: Event::SignedIn { .. },
+                ..
+            }
+        ));
+        loop {
+            match app_rx.recv_timeout(Duration::from_secs(5)).unwrap() {
+                Message::Event {
+                    account,
+                    event: Event::Unlocked { synced_at, .. },
+                } => {
+                    assert_eq!(account, "acc-1");
+                    assert_eq!(synced_at, Some(7));
+                    break;
+                }
+                Message::Event {
+                    event: Event::Refreshed { .. },
+                    ..
+                } => panic!("the app must see the account unlocked"),
+                _ => continue,
+            }
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_client_that_goes_away_stops_its_security_key_wait() {
+        let (store, dir) = temp_store();
+        let daemon = Daemon::start_with(store, false);
+        let (cli, rx) = daemon.connect();
+        assert!(matches!(next(&rx), Message::Welcome { .. }));
+        let cancel = Cancel::new();
+        cli.command(
+            "",
+            Command::SignIn(Box::new(crate::worker::SignInRequest {
+                server: Server::parse("http://127.0.0.1:1").unwrap(),
+                email: "key@example.invalid".into(),
+                password: Zeroizing::new("pw".into()),
+                second: Some(Second::SecurityKey {
+                    options: serde_json::json!({}),
+                    remember: false,
+                    cancel: cancel.clone(),
+                }),
+                new_device_code: None,
+                device: None,
+            })),
+        );
+        let _ = next_reply(&rx);
+        assert!(!cancel.is_cancelled());
+        drop(cli);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !cancel.is_cancelled() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(cancel.is_cancelled());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn separate_sign_ins_keep_one_device_for_a_while() {
+        let mut devices = SignInDevices::default();
+        let server = Server::parse("vault.example.org").unwrap();
+        let sign_in = |email: &str, device: Option<Device>| {
+            Command::SignIn(Box::new(crate::worker::SignInRequest {
+                server: server.clone(),
+                email: email.into(),
+                password: Zeroizing::new("pw".into()),
+                second: None,
+                new_device_code: None,
+                device,
+            }))
+        };
+        let device_of = |command: &Command| match command {
+            Command::SignIn(r) => r.device.clone().unwrap().identifier,
+            Command::SendEmailCode { device, .. } => device.clone().unwrap().identifier,
+            _ => unreachable!(),
+        };
+        let start = Instant::now();
+        let mut first = sign_in("Sam@Example.invalid", None);
+        devices.fill(&mut first, start);
+        // Another run, emailing a code, then sending it: the same device.
+        let mut email = Command::SendEmailCode {
+            server: server.clone(),
+            email: "sam@example.invalid".into(),
+            password: Zeroizing::new("pw".into()),
+            device: None,
+        };
+        devices.fill(&mut email, start + Duration::from_secs(300));
+        assert_eq!(device_of(&email), device_of(&first));
+        let mut again = sign_in("sam@example.invalid", None);
+        devices.fill(&mut again, start + Duration::from_secs(600));
+        assert_eq!(device_of(&again), device_of(&first));
+        // Another email, or a device the client chose, is left alone.
+        let mut other = sign_in("kim@example.invalid", None);
+        devices.fill(&mut other, start + Duration::from_secs(600));
+        assert_ne!(device_of(&other), device_of(&first));
+        let chosen = Device::new();
+        let mut own = sign_in("sam@example.invalid", Some(chosen.clone()));
+        devices.fill(&mut own, start + Duration::from_secs(600));
+        assert_eq!(device_of(&own), chosen.identifier);
+        // Ten minutes unused, it is forgotten; so it is after signing in.
+        let mut late = sign_in("sam@example.invalid", None);
+        devices.fill(
+            &mut late,
+            start + Duration::from_secs(600) + SIGN_IN_DEVICE_KEPT,
+        );
+        assert_ne!(device_of(&late), device_of(&first));
+        devices.forget(&server, "SAM@example.invalid");
+        let mut after = sign_in("sam@example.invalid", None);
+        devices.fill(&mut after, start + Duration::from_secs(1300));
+        assert_ne!(device_of(&after), device_of(&late));
     }
 
     #[test]
