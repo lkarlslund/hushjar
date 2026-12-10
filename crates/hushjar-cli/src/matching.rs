@@ -97,6 +97,11 @@ pub(crate) mod tests {
             folder: folder.into(),
             uris: uris.iter().map(|u| u.to_string()).collect(),
             has_totp: false,
+            favorite: false,
+            archived: false,
+            deleted: false,
+            organization: None,
+            collections: vec![],
         }
     }
 

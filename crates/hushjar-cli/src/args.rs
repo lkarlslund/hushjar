@@ -1,7 +1,10 @@
 //! The command line, parsed by hand: a command, its arguments and its
 //! options. `--account A` is accepted before or after the command.
 
+use hushjar_core::vault::ItemKind;
+
 use crate::Error;
+pub use crate::item_args::{FieldChange, SettingsCmd, StdinRest, StdinValue, Values};
 
 /// A column of `huja list` and `huja search`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -13,6 +16,8 @@ pub enum Field {
     Uri,
     Type,
     Account,
+    Organization,
+    Favorite,
 }
 
 impl Field {
@@ -25,6 +30,8 @@ impl Field {
             "uri" | "url" => Field::Uri,
             "type" => Field::Type,
             "account" => Field::Account,
+            "organization" | "organisation" | "org" => Field::Organization,
+            "favorite" | "favourite" => Field::Favorite,
             other => return Err(Error::msg(format!("unknown field '{other}'"))),
         })
     }
@@ -57,24 +64,12 @@ pub struct Generate {
     pub diceware: bool,
 }
 
-/// Where a new password comes from (`huja add`, `huja edit`).
+/// `huja folder …`.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum NewPassword {
-    /// The first line of standard input (`--password-stdin`).
-    Stdin,
-    /// A new one, printed (`--generate`).
-    Generate(Generate),
-}
-
-/// What `huja edit` changes; `None` leaves it as it is.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Changes {
-    pub password: Option<NewPassword>,
-    pub name: Option<String>,
-    pub username: Option<String>,
-    /// Replaces every URI.
-    pub uris: Option<Vec<String>>,
-    pub notes: Option<String>,
+pub enum FolderCmd {
+    Add { name: String },
+    Rename { old: String, new: String },
+    Remove { name: String },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -92,6 +87,8 @@ pub enum Cmd {
     StopAgent,
     List {
         fields: Vec<Field>,
+        /// The archived items instead of the others.
+        archived: bool,
     },
     Get {
         needle: Needle,
@@ -103,6 +100,7 @@ pub enum Cmd {
         term: String,
         fields: Vec<Field>,
         folder: Option<String>,
+        archived: bool,
     },
     Code {
         needle: Needle,
@@ -112,20 +110,49 @@ pub enum Cmd {
     },
     Generate(Generate),
     Add {
-        name: String,
-        user: Option<String>,
-        uris: Vec<String>,
-        folder: Option<String>,
-        notes: Option<String>,
-        password: Option<NewPassword>,
+        kind: ItemKind,
+        values: Values,
     },
     Edit {
         needle: Needle,
-        changes: Changes,
+        values: Values,
     },
     Remove {
         needle: Needle,
     },
+    /// The items in the trash.
+    Trash {
+        fields: Vec<Field>,
+    },
+    Restore {
+        needle: Needle,
+    },
+    /// Deletes an item in the trash for good; `yes` confirms it.
+    Purge {
+        needle: Needle,
+        yes: bool,
+    },
+    Archive {
+        needle: Needle,
+    },
+    Unarchive {
+        needle: Needle,
+    },
+    Move {
+        needle: Needle,
+        organization: String,
+        collections: Vec<String>,
+    },
+    /// Lists collections, an item's collections, or sets them.
+    Collections {
+        needle: Option<Needle>,
+        organization: Option<String>,
+        collections: Vec<String>,
+    },
+    Organizations,
+    Folders,
+    Folder(FolderCmd),
+    Settings(SettingsCmd),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -144,10 +171,12 @@ Commands:
   unlock                      unlock the locked accounts
   lock                        lock the accounts
   sync                        sync the unlocked accounts with their servers
-  list [--fields F,..]        list the items (fields: name,user,folder,id,uri,type,account)
+  list [--fields F,..] [--archived]
+                              list the items, or the archived ones (fields:
+                              name,user,folder,id,uri,type,account,organization,favorite)
   get NEEDLE [USER]           print an item's password (or note, card number, SSH key)
       [--folder F] [--field F] [--full] [--raw]
-  search TERM [--fields F,..] [--folder F]
+  search TERM [--fields F,..] [--folder F] [--archived]
                               list the items whose name, user, URI or folder contain TERM
   code NEEDLE [USER] [--folder F]
                               print the item's current verification code
@@ -155,13 +184,32 @@ Commands:
                               print the item's password history
   generate [LEN] [--no-symbols] [--only-numbers] [--nonconfusables] [--diceware]
                               print a new password (LEN words with --diceware)
-  add NAME [USER] [--uri URI].. [--folder F] [--notes TEXT] [PASSWORD]
-                              add a login
-  edit NEEDLE [USER] [--folder F] [--name N] [--username U] [--uri URI]..
-      [--notes TEXT] [PASSWORD]
+  add NAME [USER] [--type T] [--folder F] [VALUES]
+                              add a login, note, card, identity or ssh-key
+  edit NEEDLE [USER] [--folder F] [--name N] [--to-folder F] [VALUES]
                               change an item; --uri replaces all its URIs
   remove NEEDLE [USER] [--folder F]
                               move an item to the trash
+  trash [--fields F,..]       list the items in the trash
+  restore NEEDLE [USER] [--folder F]
+                              take an item out of the trash
+  purge NEEDLE [USER] [--folder F] --yes
+                              delete an item in the trash for good
+  archive NEEDLE [USER] [--folder F], unarchive …
+                              move an item into or out of the archive
+  move NEEDLE [USER] [--folder F] --organization O --collection C..
+                              move an item into an organisation
+  organizations               list the organisations
+  collections [--organization O]
+                              list the collections
+  collections NEEDLE [USER] [--folder F] [--collection C..]
+                              print an item's collections, or set them
+  folders                     list the folders
+  folder add NAME, folder rename OLD NEW, folder remove NAME
+                              add, rename (with the folders inside) or remove a folder
+  settings                    print the settings the background service uses
+  settings set KEY VALUE      change one (see huja usage)
+  settings forget-approvals   make every SSH key ask again before its next use
   stop-agent                  stop the Hushjar daemon
   daemon                      run the daemon in the foreground
   help, --help                show this text
@@ -171,31 +219,47 @@ Commands:
 Options for every command:
   --account A                 only the account with this email, ID or server name
 
-PASSWORD, for add and edit, is one of:
-  --password-stdin            read it from the first line of standard input
-  --generate [--length N] [--no-symbols] [--only-numbers] [--nonconfusables]
-      [--diceware]            make a new one, as generate does, and print it
+VALUES, for add and edit (only those of the item's type apply):
+  every type: --notes TEXT | --notes-stdin, --favorite, --reprompt,
+      --field NAME=VALUE, --hidden-field NAME, --bool-field NAME=true|false,
+      edit only: --remove-field NAME, --no-favorite, --no-reprompt
+  login: --username U, --uri URI.., --totp-stdin (edit: --no-totp), PASSWORD:
+      --password-stdin, or --generate [--length N] [--no-symbols]
+      [--only-numbers] [--nonconfusables] [--diceware] (printed)
+  card: --cardholder N, --brand B, --exp-month M, --exp-year Y,
+      --number-stdin, --code-stdin
+  identity: --title, --first-name, --middle-name, --last-name, --username,
+      --company, --email, --phone, --address1..3, --city, --state,
+      --postal-code, --country, --ssn-stdin, --passport-number-stdin,
+      --license-number-stdin
+  ssh-key: --generate [--key-type ed25519|rsa-2048|rsa-3072|rsa-4096]
+      (prints the public key), or --private-key-stdin [--passphrase-stdin]
+  add only: --organization O --collection C..
+Each --…-stdin option takes the next line of standard input, in the order
+given; --notes-stdin and --private-key-stdin take all that is left.
 
 NEEDLE is an item's ID, its name, or an address whose host matches a URI.
 ";
 
 /// The options a command takes: those with a value and plain flags.
-struct Spec {
-    values: &'static [&'static str],
-    flags: &'static [&'static str],
+pub(crate) struct Spec {
+    pub values: &'static [&'static str],
+    pub flags: &'static [&'static str],
     /// Smallest and largest number of plain arguments.
-    args: (usize, usize),
+    pub args: (usize, usize),
 }
 
 #[derive(Default)]
-struct Parsed {
-    args: Vec<String>,
+pub(crate) struct Parsed {
+    pub args: Vec<String>,
     values: Vec<(&'static str, String)>,
     flags: Vec<&'static str>,
+    /// Every option given, in order.
+    pub order: Vec<&'static str>,
 }
 
 impl Parsed {
-    fn value(&self, name: &str) -> Option<String> {
+    pub fn value(&self, name: &str) -> Option<String> {
         self.values
             .iter()
             .rev()
@@ -203,7 +267,7 @@ impl Parsed {
             .map(|(_, v)| v.clone())
     }
 
-    fn all(&self, name: &str) -> Vec<String> {
+    pub fn all(&self, name: &str) -> Vec<String> {
         self.values
             .iter()
             .filter(|(n, _)| *n == name)
@@ -211,7 +275,7 @@ impl Parsed {
             .collect()
     }
 
-    fn flag(&self, name: &str) -> bool {
+    pub fn flag(&self, name: &str) -> bool {
         self.flags.contains(&name)
     }
 
@@ -242,7 +306,7 @@ fn spec(command: &str) -> Option<Spec> {
         | "sync" | "stop-agent" => plain((0, 0)),
         "list" => Spec {
             values: &["fields"],
-            flags: none,
+            flags: &["archived"],
             args: (0, 0),
         },
         "get" => Spec {
@@ -252,39 +316,40 @@ fn spec(command: &str) -> Option<Spec> {
         },
         "search" => Spec {
             values: &["fields", "folder"],
-            flags: none,
+            flags: &["archived"],
             args: (1, 1),
         },
-        "code" | "history" | "remove" => needle,
+        "code" | "history" | "remove" | "restore" | "archive" | "unarchive" => needle,
+        "purge" => Spec {
+            values: &["folder"],
+            flags: &["yes"],
+            args: (1, 2),
+        },
+        "trash" => Spec {
+            values: &["fields"],
+            flags: none,
+            args: (0, 0),
+        },
+        "move" => Spec {
+            values: &["folder", "organization", "collection"],
+            flags: none,
+            args: (1, 2),
+        },
+        "collections" => Spec {
+            values: &["folder", "organization", "collection"],
+            flags: none,
+            args: (0, 2),
+        },
+        "organizations" | "folders" => plain((0, 0)),
+        "folder" => plain((2, 3)),
+        "settings" => plain((0, 3)),
         "generate" => Spec {
             values: none,
             flags: &GENERATE,
             args: (0, 1),
         },
-        "add" => Spec {
-            values: &["uri", "folder", "notes", "length"],
-            flags: &[
-                "password-stdin",
-                "generate",
-                "no-symbols",
-                "only-numbers",
-                "nonconfusables",
-                "diceware",
-            ],
-            args: (1, 2),
-        },
-        "edit" => Spec {
-            values: &["folder", "name", "username", "uri", "notes", "length"],
-            flags: &[
-                "password-stdin",
-                "generate",
-                "no-symbols",
-                "only-numbers",
-                "nonconfusables",
-                "diceware",
-            ],
-            args: (1, 2),
-        },
+        "add" => crate::item_args::ADD,
+        "edit" => crate::item_args::EDIT,
         _ => return None,
     })
 }
@@ -296,7 +361,8 @@ fn canonical(command: &str) -> &str {
         "rm" => "remove",
         "gen" => "generate",
         "totp" => "code",
-        "purge" | "stop" => "stop-agent",
+        "stop" => "stop-agent",
+        "orgs" | "organisations" => "organizations",
         other => other,
     }
 }
@@ -342,11 +408,13 @@ fn parse_options(
         } else if let Some(known) = spec.values.iter().find(|v| **v == name) {
             let v = value(name)?;
             parsed.values.push((known, v));
+            parsed.order.push(known);
         } else if let Some(known) = spec.flags.iter().find(|f| **f == name) {
             if inline.is_some() {
                 return Err(Error::msg(format!("--{name} takes no value")));
             }
             parsed.flags.push(known);
+            parsed.order.push(known);
         } else {
             return Err(Error::msg(format!(
                 "unknown option '--{name}' for {command}"
@@ -382,8 +450,8 @@ fn generate_options(p: &Parsed, len: Option<String>) -> Result<Generate, Error> 
     })
 }
 
-/// `--password-stdin` or `--generate` (with its options), or neither.
-fn new_password(p: &Parsed) -> Result<Option<NewPassword>, Error> {
+/// `--generate` and its options, or `None`.
+pub(crate) fn generate_flag(p: &Parsed) -> Result<Option<Generate>, Error> {
     let generating = p.flag("generate");
     let options = [
         "length",
@@ -395,17 +463,27 @@ fn new_password(p: &Parsed) -> Result<Option<NewPassword>, Error> {
     if !generating && options.iter().any(|o| p.flag(o) || p.value(o).is_some()) {
         return Err(Error::msg("password options need --generate"));
     }
-    match (p.flag("password-stdin"), generating) {
-        (true, true) => Err(Error::msg(
-            "use either --password-stdin or --generate, not both",
-        )),
-        (true, false) => Ok(Some(NewPassword::Stdin)),
-        (false, true) => Ok(Some(NewPassword::Generate(generate_options(
-            p,
-            p.value("length"),
-        )?))),
-        (false, false) => Ok(None),
+    if !generating {
+        return Ok(None);
     }
+    generate_options(p, p.value("length")).map(Some)
+}
+
+fn folder_command(args: &[String]) -> Result<FolderCmd, Error> {
+    let arg = |i: usize| args[i].clone();
+    Ok(match (args[0].as_str(), args.len()) {
+        ("add" | "new", 2) => FolderCmd::Add { name: arg(1) },
+        ("rename" | "mv", 3) => FolderCmd::Rename {
+            old: arg(1),
+            new: arg(2),
+        },
+        ("remove" | "rm", 2) => FolderCmd::Remove { name: arg(1) },
+        _ => {
+            return Err(Error::msg(
+                "use huja folder add NAME, folder rename OLD NEW or folder remove NAME",
+            ));
+        }
+    })
 }
 
 /// Parses the arguments after the program's name.
@@ -489,6 +567,7 @@ pub fn parse(tokens: &[String]) -> Result<Args, Error> {
         "stop-agent" => Cmd::StopAgent,
         "list" => Cmd::List {
             fields: fields(Field::Name)?,
+            archived: p.flag("archived"),
         },
         "get" => Cmd::Get {
             needle: p.needle(),
@@ -500,36 +579,86 @@ pub fn parse(tokens: &[String]) -> Result<Args, Error> {
             term: p.args[0].clone(),
             fields: fields(Field::Name)?,
             folder: p.value("folder"),
+            archived: p.flag("archived"),
         },
         "code" => Cmd::Code { needle: p.needle() },
         "history" => Cmd::History { needle: p.needle() },
         "edit" => {
-            let uris = p.all("uri");
-            let changes = Changes {
-                password: new_password(&p)?,
-                name: p.value("name"),
-                username: p.value("username"),
-                uris: (!uris.is_empty()).then_some(uris),
-                notes: p.value("notes"),
-            };
-            if changes == Changes::default() {
+            let values = Values::parse(&p, false)?;
+            if values.given.iter().all(|o| *o == "folder") {
                 return Err(Error::msg("nothing to change; see huja help"));
             }
             Cmd::Edit {
                 needle: p.needle(),
-                changes,
+                values,
             }
         }
         "remove" => Cmd::Remove { needle: p.needle() },
-        "generate" => Cmd::Generate(generate_options(&p, p.args.first().cloned())?),
-        "add" => Cmd::Add {
-            name: p.args[0].clone(),
-            user: p.args.get(1).cloned(),
-            uris: p.all("uri"),
-            folder: p.value("folder"),
-            notes: p.value("notes"),
-            password: new_password(&p)?,
+        "trash" => Cmd::Trash {
+            fields: fields(Field::Name)?,
         },
+        "restore" => Cmd::Restore { needle: p.needle() },
+        "purge" => Cmd::Purge {
+            needle: p.needle(),
+            yes: p.flag("yes"),
+        },
+        "archive" => Cmd::Archive { needle: p.needle() },
+        "unarchive" => Cmd::Unarchive { needle: p.needle() },
+        "move" => {
+            let organization = p
+                .value("organization")
+                .ok_or_else(|| Error::msg("move needs --organization"))?;
+            let collections = p.all("collection");
+            if collections.is_empty() {
+                return Err(Error::msg("move needs at least one --collection"));
+            }
+            Cmd::Move {
+                needle: p.needle(),
+                organization,
+                collections,
+            }
+        }
+        "collections" => {
+            let collections = p.all("collection");
+            let needle = (!p.args.is_empty()).then(|| p.needle());
+            if needle.is_none() && (!collections.is_empty() || p.value("folder").is_some()) {
+                return Err(Error::msg(
+                    "--collection and --folder need the item: huja collections NEEDLE …",
+                ));
+            }
+            if needle.is_some() && p.value("organization").is_some() {
+                return Err(Error::msg(
+                    "an item stays in its organisation; use huja move to change it",
+                ));
+            }
+            Cmd::Collections {
+                needle,
+                organization: p.value("organization"),
+                collections,
+            }
+        }
+        "organizations" => Cmd::Organizations,
+        "folders" => Cmd::Folders,
+        "folder" => Cmd::Folder(folder_command(&p.args)?),
+        "settings" => Cmd::Settings(SettingsCmd::parse(&p.args)?),
+        "generate" => Cmd::Generate(generate_options(&p, p.args.first().cloned())?),
+        "add" => {
+            let kind = match p.value("type") {
+                Some(name) => crate::item_args::parse_kind(&name)?,
+                None => ItemKind::Login,
+            };
+            let mut values = Values::parse(&p, true)?;
+            values.name = Some(p.args[0].clone());
+            if let Some(user) = p.args.get(1) {
+                if kind != ItemKind::Login {
+                    return Err(Error::msg(
+                        "USER is for logins; use --username for an identity",
+                    ));
+                }
+                values.username = Some(user.clone());
+            }
+            Cmd::Add { kind, values }
+        }
         _ => Cmd::Help,
     };
     Ok(Args { account, cmd })
@@ -538,6 +667,8 @@ pub fn parse(tokens: &[String]) -> Result<Args, Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use hushjar_core::sshkey::Algorithm;
+    use hushjar_core::vault::FieldType;
 
     fn args(line: &str) -> Result<Args, Error> {
         let tokens: Vec<String> = line.split_whitespace().map(String::from).collect();
@@ -596,11 +727,14 @@ mod tests {
         assert_eq!(
             cmd("list"),
             Cmd::List {
-                fields: vec![Field::Name]
+                fields: vec![Field::Name],
+                archived: false,
             }
         );
         assert_eq!(
-            cmd("ls --fields name,user,folder,id,uri,type,account"),
+            cmd(
+                "ls --fields name,user,folder,id,uri,type,account,organization,favorite --archived"
+            ),
             Cmd::List {
                 fields: vec![
                     Field::Name,
@@ -609,8 +743,11 @@ mod tests {
                     Field::Id,
                     Field::Uri,
                     Field::Type,
-                    Field::Account
-                ]
+                    Field::Account,
+                    Field::Organization,
+                    Field::Favorite,
+                ],
+                archived: true,
             }
         );
         assert!(args("list --fields name,colour").is_err());
@@ -618,61 +755,283 @@ mod tests {
         assert!(args("list extra").is_err());
     }
 
+    fn values(line: &str) -> Values {
+        match cmd(line) {
+            Cmd::Add { values, .. } | Cmd::Edit { values, .. } => values,
+            other => panic!("not add or edit: {other:?}"),
+        }
+    }
+
     #[test]
     fn add_collects_every_uri() {
-        assert_eq!(
-            cmd("add Mail sam --uri https://a.example.com --uri b.example.com --folder Work"),
+        let line = "add Mail sam --uri https://a.example.com --uri b.example.com --folder Work";
+        assert!(matches!(
+            cmd(line),
             Cmd::Add {
-                name: "Mail".into(),
-                user: Some("sam".into()),
-                uris: vec!["https://a.example.com".into(), "b.example.com".into()],
-                folder: Some("Work".into()),
-                notes: None,
-                password: None,
+                kind: ItemKind::Login,
+                ..
             }
+        ));
+        let v = values(line);
+        assert_eq!(v.name.as_deref(), Some("Mail"));
+        assert_eq!(v.username.as_deref(), Some("sam"));
+        assert_eq!(v.folder.as_deref(), Some("Work"));
+        assert_eq!(
+            v.uris,
+            Some(vec!["https://a.example.com".into(), "b.example.com".into()])
         );
+        assert_eq!(v.notes, None);
+        assert!(v.stdin.is_empty() && v.generate.is_none());
     }
 
     #[test]
     fn add_and_edit_take_the_password_from_stdin_or_generate_it() {
-        assert!(matches!(
-            cmd("add Mail --password-stdin"),
-            Cmd::Add {
-                password: Some(NewPassword::Stdin),
-                ..
-            }
-        ));
-        assert!(matches!(
-            cmd("add Mail --generate --length 24 --no-symbols"),
-            Cmd::Add {
-                password: Some(NewPassword::Generate(Generate {
-                    len: Some(24),
-                    no_symbols: true,
-                    ..
-                })),
-                ..
-            }
-        ));
+        assert_eq!(
+            values("add Mail --password-stdin").stdin,
+            [StdinValue::Password]
+        );
+        assert_eq!(
+            values("add Mail --generate --length 24 --no-symbols").generate,
+            Some(Generate {
+                len: Some(24),
+                no_symbols: true,
+                ..Generate::default()
+            })
+        );
         assert!(args("add Mail --password-stdin --generate").is_err());
         assert!(args("add Mail --length 24").is_err());
+        let edit = cmd("edit Mail sam --username sam2 --uri a.example --uri b.example --notes hi");
+        let Cmd::Edit { needle, values } = edit else {
+            panic!("not edit");
+        };
         assert_eq!(
-            cmd("edit Mail sam --username sam2 --uri a.example --uri b.example --notes hi"),
-            Cmd::Edit {
-                needle: Needle {
-                    needle: "Mail".into(),
-                    user: Some("sam".into()),
-                    folder: None,
-                },
-                changes: Changes {
-                    password: None,
-                    name: None,
-                    username: Some("sam2".into()),
-                    uris: Some(vec!["a.example".into(), "b.example".into()]),
-                    notes: Some("hi".into()),
-                },
+            needle,
+            Needle {
+                needle: "Mail".into(),
+                user: Some("sam".into()),
+                folder: None,
             }
         );
+        assert_eq!(values.username.as_deref(), Some("sam2"));
+        assert_eq!(
+            values.uris,
+            Some(vec!["a.example".into(), "b.example".into()])
+        );
+        assert_eq!(values.notes.as_deref(), Some("hi"));
+        assert_eq!(values.folder, None, "--folder of edit picks the item");
         assert!(args("edit Mail").is_err());
+        assert!(args("edit Mail --folder Work").is_err());
+    }
+
+    #[test]
+    fn add_takes_every_type() {
+        assert!(matches!(
+            cmd("add Memo --type note --notes-stdin"),
+            Cmd::Add {
+                kind: ItemKind::SecureNote,
+                ..
+            }
+        ));
+        let card = values(
+            "add Visa --type card --cardholder Sam --brand Visa --exp-month 4 --exp-year 2031 \
+             --code-stdin --number-stdin",
+        );
+        assert_eq!(
+            card.plain,
+            [
+                ("cardholder", "Sam".to_string()),
+                ("brand", "Visa".to_string()),
+                ("exp-month", "4".to_string()),
+                ("exp-year", "2031".to_string()),
+            ]
+        );
+        // Standard input is read in the order the options are given.
+        assert_eq!(card.stdin, [StdinValue::CardCode, StdinValue::CardNumber]);
+        let identity = values("add Me --type identity --first-name Sam --ssn-stdin --email s@x");
+        assert_eq!(
+            identity.plain,
+            [
+                ("first-name", "Sam".to_string()),
+                ("email", "s@x".to_string())
+            ]
+        );
+        assert_eq!(identity.stdin, [StdinValue::Identity("ssn")]);
+        let key = values("add Deploy --type ssh-key --generate --key-type rsa-4096");
+        assert_eq!(key.key_type, Some(Algorithm::Rsa4096));
+        let import = values("add Old --type ssh-key --private-key-stdin --passphrase-stdin");
+        assert_eq!(import.stdin, [StdinValue::Passphrase]);
+        assert_eq!(import.rest, Some(StdinRest::PrivateKey));
+        assert!(args("add X --type spaceship").is_err());
+        assert!(args("add X --type card sam").is_err());
+        assert!(args("add X --key-type ed25519").is_err());
+        assert!(args("add X --type ssh-key --generate --key-type dsa").is_err());
+        assert!(args("add X --type note --notes hi --notes-stdin").is_err());
+        assert!(
+            args("add X --type note --notes-stdin --type ssh-key --private-key-stdin").is_err()
+        );
+        assert!(args("add X --passphrase-stdin").is_err());
+        assert!(args("add X --collection Team").is_err());
+        assert!(args("add X --organization Acme").is_err());
+        let org = values("add X --organization Acme --collection Team --collection Ops");
+        assert_eq!(org.organization.as_deref(), Some("Acme"));
+        assert_eq!(org.collections, ["Team", "Ops"]);
+    }
+
+    #[test]
+    fn custom_fields_and_flags_in_order() {
+        let v = values(
+            "edit Mail --field Pin=12=34 --hidden-field Secret --bool-field Admin=yes \
+             --remove-field Old --totp-stdin --favorite --no-reprompt --to-folder Home",
+        );
+        assert_eq!(
+            v.fields,
+            [
+                FieldChange::Set {
+                    name: "Pin".into(),
+                    value: Some("12=34".into()),
+                    kind: FieldType::Text
+                },
+                FieldChange::Set {
+                    name: "Secret".into(),
+                    value: None,
+                    kind: FieldType::Hidden
+                },
+                FieldChange::Set {
+                    name: "Admin".into(),
+                    value: Some("true".into()),
+                    kind: FieldType::Boolean
+                },
+                FieldChange::Remove("Old".into()),
+            ]
+        );
+        assert_eq!(
+            v.stdin,
+            [StdinValue::HiddenField("Secret".into()), StdinValue::Totp]
+        );
+        assert_eq!((v.favorite, v.reprompt), (Some(true), Some(false)));
+        assert_eq!(v.to_folder.as_deref(), Some("Home"));
+        assert!(args("edit Mail --field NoValue").is_err());
+        assert!(args("edit Mail --bool-field A=maybe").is_err());
+        assert!(args("edit Mail --favorite --no-favorite").is_err());
+        assert!(args("edit Mail --totp-stdin --no-totp").is_err());
+        assert!(args("add Mail --no-totp").is_err(), "only edit clears");
+        assert!(args("add Mail --to-folder Home").is_err());
+    }
+
+    #[test]
+    fn values_fit_their_type() {
+        use crate::item_args::check_applies;
+        let card = values("edit Visa --cardholder Sam --notes x");
+        assert!(check_applies(&card, ItemKind::Card, "Visa").is_ok());
+        assert_eq!(
+            check_applies(&card, ItemKind::Login, "Visa"),
+            Err(Error::msg("--cardholder does not apply to Visa, a login"))
+        );
+        let login = values("edit Mail --username u --generate");
+        assert!(check_applies(&login, ItemKind::Login, "Mail").is_ok());
+        assert!(check_applies(&login, ItemKind::Identity, "Me").is_err());
+        let generate = values("edit Key --generate");
+        assert!(check_applies(&generate, ItemKind::SshKey, "Key").is_ok());
+        assert!(check_applies(&generate, ItemKind::SecureNote, "Memo").is_err());
+        let identity = values("edit Me --username u --postal-code 1234 --license-number-stdin");
+        assert!(check_applies(&identity, ItemKind::Identity, "Me").is_ok());
+        assert_eq!(
+            check_applies(&identity, ItemKind::SshKey, "Key"),
+            Err(Error::msg("--username does not apply to Key, an ssh-key"))
+        );
+    }
+
+    #[test]
+    fn trash_archive_and_organisations() {
+        assert!(matches!(cmd("trash --fields id,name"), Cmd::Trash { .. }));
+        assert!(matches!(cmd("restore Mail sam"), Cmd::Restore { .. }));
+        assert_eq!(
+            cmd("purge Mail --yes"),
+            Cmd::Purge {
+                needle: Needle {
+                    needle: "Mail".into(),
+                    ..Needle::default()
+                },
+                yes: true
+            }
+        );
+        assert!(matches!(cmd("purge Mail"), Cmd::Purge { yes: false, .. }));
+        assert!(matches!(cmd("archive Mail"), Cmd::Archive { .. }));
+        assert!(matches!(cmd("unarchive Mail"), Cmd::Unarchive { .. }));
+        assert_eq!(
+            cmd("move Mail --organization Acme --collection Team --collection Ops"),
+            Cmd::Move {
+                needle: Needle {
+                    needle: "Mail".into(),
+                    ..Needle::default()
+                },
+                organization: "Acme".into(),
+                collections: vec!["Team".into(), "Ops".into()],
+            }
+        );
+        assert!(args("move Mail --collection Team").is_err());
+        assert!(args("move Mail --organization Acme").is_err());
+        assert_eq!(
+            cmd("collections --organization Acme"),
+            Cmd::Collections {
+                needle: None,
+                organization: Some("Acme".into()),
+                collections: vec![],
+            }
+        );
+        assert!(matches!(
+            cmd("collections Mail --collection Team"),
+            Cmd::Collections {
+                needle: Some(_),
+                ..
+            }
+        ));
+        assert!(args("collections --collection Team").is_err());
+        assert!(args("collections Mail --organization Acme").is_err());
+        assert_eq!(cmd("organizations"), Cmd::Organizations);
+        assert_eq!(cmd("orgs"), Cmd::Organizations);
+    }
+
+    #[test]
+    fn folders_and_settings() {
+        assert_eq!(cmd("folders"), Cmd::Folders);
+        assert_eq!(
+            cmd("folder add Work/Code"),
+            Cmd::Folder(FolderCmd::Add {
+                name: "Work/Code".into()
+            })
+        );
+        assert_eq!(
+            cmd("folder rename Work Job"),
+            Cmd::Folder(FolderCmd::Rename {
+                old: "Work".into(),
+                new: "Job".into()
+            })
+        );
+        assert_eq!(
+            cmd("folder rm Work"),
+            Cmd::Folder(FolderCmd::Remove {
+                name: "Work".into()
+            })
+        );
+        assert!(args("folder").is_err());
+        assert!(args("folder add").is_err());
+        assert!(args("folder rename Work").is_err());
+        assert!(args("folder paint Work").is_err());
+        assert_eq!(cmd("settings"), Cmd::Settings(SettingsCmd::Show));
+        assert_eq!(
+            cmd("settings set cli-ask every"),
+            Cmd::Settings(SettingsCmd::Set {
+                key: "cli-ask".into(),
+                value: "every".into()
+            })
+        );
+        assert_eq!(
+            cmd("settings forget-approvals"),
+            Cmd::Settings(SettingsCmd::ForgetApprovals)
+        );
+        assert!(args("settings set cli-ask").is_err());
+        assert!(args("settings show").is_err());
     }
 
     #[test]
@@ -695,6 +1054,7 @@ mod tests {
         assert!(matches!(cmd("rm x"), Cmd::Remove { .. }));
         assert!(matches!(cmd("totp x"), Cmd::Code { .. }));
         assert_eq!(cmd("stop-agent"), Cmd::StopAgent);
+        assert_eq!(cmd("stop"), Cmd::StopAgent);
         assert!(args("frobnicate").is_err());
         assert!(args("-x list").is_err());
         assert!(args("status extra").is_err());
