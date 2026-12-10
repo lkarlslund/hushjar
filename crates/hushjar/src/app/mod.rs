@@ -729,6 +729,8 @@ fn handle_message(win: &AppWindow, st: &Shared, message: Message) {
         Message::Welcome { .. }
         | Message::Items { .. }
         | Message::Item { .. }
+        | Message::Sends { .. }
+        | Message::Send { .. }
         | Message::Denied { .. }
         | Message::Asking => {}
         Message::Event { account, event } => handle_event(win, st, &account, event),

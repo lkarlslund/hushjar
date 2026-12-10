@@ -189,6 +189,7 @@ pub fn run(ctx: &Ctx, cmd: &Cmd, out: &mut impl Write) -> Result<(), Error> {
         Cmd::Folders => organize::folders(ctx, out),
         Cmd::Folder(folder) => organize::folder(ctx, folder),
         Cmd::Settings(command) => settings::run(ctx, out, command),
+        Cmd::Files(cmd) => crate::files::run(ctx, cmd, out),
     }
 }
 

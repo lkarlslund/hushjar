@@ -135,7 +135,9 @@ HUSHJAR_INTEROP=http://127.0.0.1:18281 HUSHJAR_SEED_DIR=/tmp/hushjar-demo \
 HUSHJAR_DATA_DIR=/tmp/hushjar-demo cargo run -p hushjar
 ```
 
-The demo password is printed by the seeding test. To save screenshots of the
+The demo password is printed by the seeding test. `HUSHJAR_SEED_TAG=name`
+starts the invented email with `name` instead of `demo`, and
+`HUSHJAR_SEED_EMPTY=1` signs in without adding any items. To save screenshots of the
 main states (only Hushjar's own window is captured):
 
 ```sh

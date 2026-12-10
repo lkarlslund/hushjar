@@ -4,6 +4,7 @@
 use hushjar_core::vault::ItemKind;
 
 use crate::Error;
+use crate::files::{self, FilesCmd};
 pub use crate::item_args::{FieldChange, SettingsCmd, StdinRest, StdinValue, Values};
 
 /// A column of `huja list` and `huja search`.
@@ -153,6 +154,8 @@ pub enum Cmd {
     Folders,
     Folder(FolderCmd),
     Settings(SettingsCmd),
+    /// Attachments, export and import, Sends.
+    Files(FilesCmd),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -210,6 +213,25 @@ Commands:
   settings                    print the settings the background service uses
   settings set KEY VALUE      change one (see huja usage)
   settings forget-approvals   make every SSH key ask again before its next use
+  attachments NEEDLE [USER]   list an item's attachments (ID, name, size)
+  attachment get NEEDLE [USER] ATTACHMENT [--output PATH|-]
+                              save an attachment (to standard output by default)
+  attachment add NEEDLE [USER] FILE
+  attachment remove NEEDLE [USER] ATTACHMENT
+  export [--format json|csv|encrypted-json|protected-json] [--scope personal|ORG]
+      [--output PATH|-] --password-stdin
+                              export the vault; stdin: the master password,
+                              then the file password for protected-json
+  import FILE|- [--format F] [--folder NAME|--no-folder] [--password-stdin]
+                              import items (formats: huja usage)
+  sends                       list the Sends
+  send add (--text-stdin --name N | --file PATH) [SEND OPTIONS]
+                              make a Send and print its link
+  send edit SEND [SEND OPTIONS] [--text-stdin] [--show-text] [--show-email]
+      [--enable] [--remove-password]
+                              change a Send and print its link
+  send remove SEND            delete a Send
+  send link SEND              print a Send's link
   stop-agent                  stop the Hushjar daemon
   daemon                      run the daemon in the foreground
   help, --help                show this text
@@ -238,7 +260,12 @@ VALUES, for add and edit (only those of the item's type apply):
 Each --…-stdin option takes the next line of standard input, in the order
 given; --notes-stdin and --private-key-stdin take all that is left.
 
+SEND OPTIONS: --name N, --notes TEXT, --max-access N, --expires DAYS|12h|never,
+  --delete-after DAYS|12h (7 days by default), --hide-text, --hide-email,
+  --disable, --password-stdin (the access password)
+
 NEEDLE is an item's ID, its name, or an address whose host matches a URI.
+ATTACHMENT and SEND are an ID or a name.
 ";
 
 /// The options a command takes: those with a value and plain flags.
@@ -367,7 +394,7 @@ fn canonical(command: &str) -> &str {
     }
 }
 
-fn parse_options(
+pub(crate) fn parse_options(
     command: &str,
     spec: &Spec,
     tokens: &[String],
@@ -531,6 +558,9 @@ pub fn parse(tokens: &[String]) -> Result<Args, Error> {
         });
     };
     let command = canonical(&command).to_string();
+    if let Some(cmd) = files::parse(&command, rest, &mut account)? {
+        return Ok(Args { account, cmd });
+    }
     let Some(spec) = spec(&command) else {
         return Err(Error::msg(format!(
             "unknown command '{command}'; see huja help"
