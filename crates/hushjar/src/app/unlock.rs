@@ -129,6 +129,13 @@ pub(super) fn pin_state_event(
 }
 
 pub(super) fn wire_unlock(w: &AppWindow, state: &Shared) {
+    let st = state.clone();
+    w.global::<UnlockData>().on_cancel_ssh(move || {
+        let state = st.borrow();
+        if let Some(id) = state.ssh_unlock {
+            state.client.send(Request::Answer { id, allow: false });
+        }
+    });
     let weak = w.as_weak();
     let st = state.clone();
     w.global::<UnlockData>().on_unlock_with_pin(move |pin| {

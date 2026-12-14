@@ -12,8 +12,9 @@ pub struct Integration {
     _watch: Option<session_watch::SessionWatch>,
     window_visible: bool,
     notifier: Option<notify::Notifier>,
-    /// The notification standing for the first SSH prompt, and its text.
-    prompt_note: Option<(notify::NotificationId, String)>,
+    /// The daemon request that got a focus check, and its fallback notification.
+    checked_prompt: Option<u64>,
+    prompt_note: Option<notify::NotificationId>,
 }
 
 /// Runs `f` on the UI thread with the window and state, from any thread.
@@ -42,6 +43,7 @@ impl Integration {
             _watch: watch,
             window_visible: true,
             notifier: None,
+            checked_prompt: None,
             prompt_note: None,
         }
     }
@@ -111,33 +113,31 @@ impl Integration {
         self.window_visible
     }
 
-    /// Shows `text` as a notification with Allow and Deny, replacing any
-    /// earlier one. Returns false when the desktop cannot show actions.
-    fn notify_prompt(&mut self, text: &str) -> bool {
-        if self.prompt_note.as_ref().is_some_and(|(_, t)| t == text) {
-            return true;
-        }
-        self.close_prompt_note();
+    fn notify_prompt(&mut self, request: u64, mut note: notify::Notification) {
         if self.notifier.is_none() {
             self.notifier = notify::Notifier::connect().ok();
         }
-        let Some(notifier) = self.notifier.as_ref().filter(|n| n.supports_actions()) else {
-            return false;
+        let Some(notifier) = self.notifier.as_ref() else {
+            return;
         };
-        let note = notify::Notification::approval("SSH key request", text);
-        match notifier.show(&note, |response| {
-            on_ui(move |win, st| prompt_note_answered(win, st, response));
-        }) {
-            Ok(id) => {
-                self.prompt_note = Some((id, text.to_string()));
-                true
-            }
-            Err(_) => false,
+        if !notifier.supports_actions() {
+            note.actions.clear();
+        }
+        self.prompt_note = notifier
+            .show(&note, move |response| {
+                on_ui(move |win, st| prompt_note_answered(win, st, request, response));
+            })
+            .ok();
+    }
+
+    pub fn close_note_if_focused(&mut self, win: &AppWindow) {
+        if self.prompt_note.is_some() && self.window_visible && crate::platform::has_focus(win) {
+            self.close_prompt_note();
         }
     }
 
     fn close_prompt_note(&mut self) {
-        if let (Some(notifier), Some((id, _))) = (&self.notifier, self.prompt_note.take()) {
+        if let (Some(notifier), Some(id)) = (&self.notifier, self.prompt_note.take()) {
             let _ = notifier.close(id);
         }
     }
@@ -205,7 +205,9 @@ pub(super) fn update_tray_status(st: &Shared) {
     let state = st.borrow();
     let unlocked = state.accounts.iter().filter(|a| a.vault.is_some()).count();
     state.desktop.set_status(unlocked, state.accounts.len());
-    state.desktop.set_needs_attention(!state.prompts.is_empty());
+    state
+        .desktop
+        .set_needs_attention(state.ssh_unlock.is_some() || !state.prompts.is_empty());
 }
 
 /// What closing the window does: hide it when the tray keeps Hushjar
@@ -223,38 +225,59 @@ pub(super) fn close_requested(st: &Shared) -> slint::CloseRequestResponse {
     slint::CloseRequestResponse::HideWindow
 }
 
-/// Keeps the SSH prompt notification in step with the first waiting
-/// prompt: shown while the window is hidden, closed once answered. When
-/// notifications cannot carry buttons, the window is shown instead.
+/// Allow time for asynchronous desktop activation before escalating once.
 pub(super) fn sync_prompt_note(win: &AppWindow, st: &Shared) {
-    let front = st.borrow().prompts.front().map(|p| p.text.clone());
-    let visible = st.borrow().desktop.is_window_visible();
-    match front {
-        None => st.borrow_mut().desktop.close_prompt_note(),
-        Some(_) if visible => st.borrow_mut().desktop.close_prompt_note(),
-        Some(text) => {
-            let shown = st.borrow_mut().desktop.notify_prompt(&text);
-            if !shown {
-                set_window_visible(win, st, true);
-            }
-        }
+    let mut state = st.borrow_mut();
+    let front = state.prompts.front().map(|p| p.id).or(state.ssh_unlock);
+    if state.desktop.checked_prompt == front {
+        return;
     }
+    state.desktop.close_prompt_note();
+    state.desktop.checked_prompt = front;
+    let Some(request) = front else { return };
+    let weak = win.as_weak();
+    let st = st.clone();
+    Timer::single_shot(Duration::from_millis(750), move || {
+        let Some(win) = weak.upgrade() else { return };
+        let mut state = st.borrow_mut();
+        if state.desktop.checked_prompt != Some(request)
+            || (state.desktop.is_window_visible() && crate::platform::has_focus(&win))
+        {
+            return;
+        }
+        let note = match state.prompts.front() {
+            Some(p) if p.id == request => {
+                notify::Notification::approval("Hushjar approval request", &p.text)
+            }
+            None if state.ssh_unlock == Some(request) => notify::Notification::unlock(),
+            _ => return,
+        };
+        state.desktop.notify_prompt(request, note);
+    });
 }
 
-fn prompt_note_answered(win: &AppWindow, st: &Shared, response: notify::Response) {
-    st.borrow_mut().desktop.prompt_note = None;
+fn prompt_note_answered(win: &AppWindow, st: &Shared, request: u64, response: notify::Response) {
+    // A queued desktop action must never answer a later request.
+    let mut state = st.borrow_mut();
+    if state.desktop.checked_prompt != Some(request) || state.desktop.prompt_note.take().is_none() {
+        return;
+    }
     let allow = match response {
         notify::Response::Action(action) if action == notify::ALLOW => true,
         notify::Response::Action(action) if action == notify::DENY => false,
-        notify::Response::Action(_) => {
+        notify::Response::Action(action) if action == notify::DEFAULT => {
+            drop(state);
             set_window_visible(win, st, true);
+            crate::platform::request_attention(win);
             return;
         }
-        notify::Response::Closed(_) => false,
+        _ => return,
     };
-    let prompt = st.borrow_mut().prompts.pop_front();
-    if let Some(prompt) = prompt {
-        prompt.answer(allow);
+    if state.prompts.front().is_some_and(|p| p.id == request)
+        || (!allow && state.ssh_unlock == Some(request))
+    {
+        state.client.send(Request::Answer { id: request, allow });
+        drop(state);
+        prompt_done(win, st, request);
     }
-    render_prompt(win, st);
 }

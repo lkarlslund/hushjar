@@ -124,7 +124,7 @@ fn handle(message: &[u8], session: &mut Session, peer: &PeerInfo, shared: &Share
 /// The keys on offer that parse, without duplicates.
 fn loaded_keys(shared: &Shared) -> Vec<LoadedKey> {
     let mut loaded: Vec<LoadedKey> = Vec::new();
-    for key in shared.keys.keys() {
+    for key in shared.keys.request_keys() {
         if let Some(key) = LoadedKey::load(&key)
             && !loaded.iter().any(|seen| seen.blob == key.blob)
         {
@@ -134,11 +134,8 @@ fn loaded_keys(shared: &Shared) -> Vec<LoadedKey> {
     loaded
 }
 
-fn find_key(shared: &Shared, blob: &[u8]) -> Option<LoadedKey> {
-    shared
-        .keys
-        .keys()
-        .iter()
+fn find_key(keys: Vec<crate::AgentKey>, blob: &[u8]) -> Option<LoadedKey> {
+    keys.iter()
         .filter_map(LoadedKey::load)
         .find(|key| key.blob == blob)
 }
@@ -165,7 +162,7 @@ fn sign(
     {
         return None;
     }
-    let key = find_key(shared, key_blob)?;
+    let key = find_key(shared.keys.request_keys(), key_blob)?;
     // Refuse unsupported flag combinations before bothering the user.
     let algorithm = key.algorithm(flags)?;
     let request = session.describe(&key, data, peer);
@@ -175,7 +172,7 @@ fn sign(
     }
     // The key must still be on offer once the user has answered: the account
     // may have locked, or the key been switched off, while the prompt was up.
-    let key = find_key(shared, key_blob).filter(|key| key.id == request.key_id)?;
+    let key = find_key(shared.keys.keys(), key_blob).filter(|key| key.id == request.key_id)?;
     key.sign(data, algorithm)
 }
 

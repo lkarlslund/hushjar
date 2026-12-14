@@ -197,6 +197,7 @@ pub struct State {
     agent: Result<String, String>,
     agent_keys: usize,
     prompts: VecDeque<ssh::Prompt>,
+    ssh_unlock: Option<u64>,
     /// Per SSH key ("account/item"): offered to the agent, and when to ask.
     ssh_settings: HashMap<String, (bool, AskMode)>,
     /// User keys kept for unlocking with system authentication.
@@ -463,6 +464,7 @@ impl App {
             agent: Err("starting".into()),
             agent_keys: 0,
             prompts: VecDeque::new(),
+            ssh_unlock: None,
             ssh_settings,
             key_holder: sysunlock::new_holder(),
             system_auth,
@@ -524,6 +526,7 @@ impl App {
         let st = state.clone();
         ticker.start(TimerMode::Repeated, Duration::from_secs(1), move || {
             let Some(w) = weak.upgrade() else { return };
+            st.borrow_mut().desktop.close_note_if_focused(&w);
             let period = st.borrow().current_totp_period();
             let now = unix_now();
             let remaining = (period - now % period) as i32;
@@ -720,6 +723,7 @@ fn add_blank_website(item: &mut Item) {
 fn handle_message(win: &AppWindow, st: &Shared, message: Message) {
     match message {
         Message::SshStatus(status) => ssh_status(win, st, status),
+        Message::SshUnlock { id } => show_ssh_unlock(win, st, id),
         Message::Ask { id, text, details } => show_prompt(win, st, id, text, details),
         Message::AskDone { id } => prompt_done(win, st, id),
         Message::SettingsChanged => reload_settings(win, st),

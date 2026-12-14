@@ -102,6 +102,7 @@ pub struct Bridge {
     /// One prompt per key at a time; others wait for its answer.
     prompt_locks: Mutex<HashMap<String, Arc<Mutex<()>>>>,
     show: Box<dyn Fn(Prompt) + Send + Sync>,
+    unlock: Box<dyn Fn(mpsc::Sender<()>) + Send + Sync>,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -110,11 +111,15 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 
 impl Bridge {
     /// `show` hands a prompt to the UI; it is called on agent threads.
-    pub fn new(show: impl Fn(Prompt) + Send + Sync + 'static) -> Self {
+    pub fn new(
+        show: impl Fn(Prompt) + Send + Sync + 'static,
+        unlock: impl Fn(mpsc::Sender<()>) + Send + Sync + 'static,
+    ) -> Self {
         Self {
             offer: Mutex::new(Offer::default()),
             prompt_locks: Mutex::new(HashMap::new()),
             show: Box::new(show),
+            unlock: Box::new(unlock),
         }
     }
 
@@ -140,6 +145,22 @@ impl Bridge {
 }
 
 impl KeySource for Bridge {
+    fn request_keys(&self) -> Vec<AgentKey> {
+        let keys = self.keys();
+        if !keys.is_empty() {
+            return keys;
+        }
+        // Only the connection thread waits. The dispatcher must be free to
+        // publish the newly unlocked keys before it wakes us.
+        let (ready, wait) = mpsc::channel();
+        (self.unlock)(ready);
+        if wait.recv_timeout(PROMPT_TIMEOUT).is_ok() {
+            self.keys()
+        } else {
+            Vec::new()
+        }
+    }
+
     fn keys(&self) -> Vec<AgentKey> {
         lock(&self.offer).keys.clone()
     }
@@ -457,10 +478,13 @@ mod tests {
     fn bridge(answer: bool) -> (Arc<Bridge>, Arc<Mutex<usize>>) {
         let shown = Arc::new(Mutex::new(0));
         let counter = shown.clone();
-        let bridge = Bridge::new(move |prompt| {
-            *counter.lock().unwrap() += 1;
-            prompt.answer(answer);
-        });
+        let bridge = Bridge::new(
+            move |prompt| {
+                *counter.lock().unwrap() += 1;
+                prompt.answer(answer);
+            },
+            drop,
+        );
         (Arc::new(bridge), shown)
     }
 

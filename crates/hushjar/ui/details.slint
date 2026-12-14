@@ -380,6 +380,12 @@ export component DetailsPane inherits Rectangle {
             font-size: Theme.small;
             color: Theme.muted;
         }
+        if UnlockData.ssh-waiting: HorizontalLayout {
+            alignment: center;
+            spacing: 8px;
+            Text { text: "Unlock to use SSH keys"; color: Theme.text; vertical-alignment: center; }
+            ActionButton { text: "Deny"; danger: true; clicked => { UnlockData.cancel-ssh(); } }
+        }
         if !UnlockData.pin-available || UnlockData.use-password: HorizontalLayout {
             alignment: center;
             spacing: 8px;

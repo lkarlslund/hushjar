@@ -27,14 +27,31 @@ pub fn system_scheme(_win: &AppWindow) -> ColorScheme {
     }
 }
 
-/// Asks the desktop to draw attention to the window, for a prompt that
-/// needs an answer. Android has no equivalent for a foreground app.
+pub fn has_focus(win: &AppWindow) -> bool {
+    #[cfg(not(target_os = "android"))]
+    {
+        use slint::ComponentHandle;
+        use slint::winit_030::WinitWindowAccessor;
+        win.window()
+            .with_winit_window(|w| w.has_focus())
+            .unwrap_or(false)
+    }
+    #[cfg(target_os = "android")]
+    {
+        let _ = win;
+        true
+    }
+}
+
+/// Restore the window. Ask for attention too, since some desktops block focus.
 pub fn request_attention(win: &AppWindow) {
     #[cfg(not(target_os = "android"))]
     {
         use slint::ComponentHandle;
         use slint::winit_030::WinitWindowAccessor;
+        win.window().set_minimized(false);
         win.window().with_winit_window(|w| {
+            w.focus_window();
             w.request_user_attention(Some(
                 slint::winit_030::winit::window::UserAttentionType::Critical,
             ));

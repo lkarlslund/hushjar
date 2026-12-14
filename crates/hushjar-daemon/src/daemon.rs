@@ -215,6 +215,8 @@ pub enum Message {
     Denied { message: String },
     /// The SSH agent's state, sent to subscribers when it changes.
     SshStatus(SshStatus),
+    /// Show the unlock form. Only unlocking a vault can release keys.
+    SshUnlock { id: u64 },
     /// A program wants to use an SSH key, or `huja` an item: ask the user
     /// and answer with [`Request::Answer`].
     Ask {
@@ -256,6 +258,7 @@ enum Input {
     },
     /// The SSH agent needs an approval.
     Prompt(Prompt),
+    SshUnlock(Sender<()>),
 }
 
 /// What the daemon remembers about an account, to bring new clients up to
@@ -603,7 +606,23 @@ struct Pending {
     asker: Asker,
 }
 
+impl Pending {
+    fn message(&self, id: u64) -> Message {
+        if matches!(self.asker, Asker::Unlock(_)) {
+            Message::SshUnlock { id }
+        } else {
+            Message::Ask {
+                id,
+                text: self.text.clone(),
+                details: self.details.clone(),
+            }
+        }
+    }
+}
+
 enum Asker {
+    /// Concurrent requests share one unlock form and deadline.
+    Unlock(Vec<Sender<()>>),
     /// The SSH agent, waiting in its own thread.
     Ssh(Prompt),
     /// A command-line client's request, carried out once allowed. `key`
@@ -753,6 +772,40 @@ impl Dispatcher {
             self.ssh_status = status.clone();
             self.tell_subscribers(|| Message::SshStatus(status.clone()));
         }
+        if !self.needs_ssh_unlock()
+            && let Some(id) = self
+                .prompts
+                .iter()
+                .find_map(|(&id, p)| matches!(p.asker, Asker::Unlock(_)).then_some(id))
+        {
+            self.answer_prompt(id, true, CLI_REFUSED);
+        }
+    }
+
+    fn needs_ssh_unlock(&self) -> bool {
+        self.ssh_status.socket.is_ok()
+            && self.ssh_status.keys == 0
+            && self.accounts.iter().any(|a| a.known.vault.is_none())
+    }
+
+    fn ssh_unlock(&mut self, ready: Sender<()>) {
+        if !self.needs_ssh_unlock() {
+            // A vault may have opened since the connection checked.
+            let _ = ready.send(());
+            return;
+        }
+        for pending in self.prompts.values_mut() {
+            if let Asker::Unlock(waiting) = &mut pending.asker {
+                waiting.push(ready);
+                return;
+            }
+        }
+        self.ask(Pending {
+            text: String::new(),
+            details: String::new(),
+            deadline: Instant::now() + ssh::PROMPT_TIMEOUT,
+            asker: Asker::Unlock(vec![ready]),
+        });
     }
 
     /// An SSH key needs an approval: the apps ask the user. Without an app
@@ -774,17 +827,17 @@ impl Dispatcher {
         }
         let id = self.next_prompt;
         self.next_prompt += 1;
-        let (text, details) = (pending.text.clone(), pending.details.clone());
         self.prompts.insert(id, pending);
-        self.tell_subscribers(|| Message::Ask {
-            id,
-            text: text.clone(),
-            details: details.clone(),
-        });
+        for client in self.subscribers.clone() {
+            if let Some(p) = self.prompts.get(&id) {
+                self.send(client, p.message(id));
+            }
+        }
     }
 
     fn refuse(&mut self, asker: Asker, message: &str) {
         match asker {
+            Asker::Unlock(_) => {} // Dropping the senders releases every waiter.
             Asker::Ssh(prompt) => prompt.answer(false),
             Asker::Cli {
                 client, request, ..
@@ -811,6 +864,11 @@ impl Dispatcher {
         };
         self.tell_subscribers(|| Message::AskDone { id });
         match pending.asker {
+            Asker::Unlock(waiting) if allow && self.ssh_status.keys > 0 => {
+                for ready in waiting {
+                    let _ = ready.send(());
+                }
+            }
             Asker::Ssh(prompt) => prompt.answer(allow),
             Asker::Cli {
                 client,
@@ -1259,15 +1317,8 @@ impl Dispatcher {
                     self.introduce(client, index);
                 }
                 self.send(client, Message::SshStatus(self.ssh_status.clone()));
-                let waiting: Vec<Message> = self
-                    .prompts
-                    .iter()
-                    .map(|(id, p)| Message::Ask {
-                        id: *id,
-                        text: p.text.clone(),
-                        details: p.details.clone(),
-                    })
-                    .collect();
+                let waiting: Vec<Message> =
+                    self.prompts.iter().map(|(&id, p)| p.message(id)).collect();
                 for message in waiting {
                     self.send(client, message);
                 }
@@ -1331,6 +1382,7 @@ impl Dispatcher {
                     self.vouched.insert(profile.id.clone());
                 }
                 self.adopt(client, (**profile).clone(), &event);
+                self.offer_ssh_keys();
             }
             self.send_event(client, "", event);
             return;
@@ -1515,11 +1567,13 @@ impl Dispatcher {
 
     fn run(mut self, inputs: Receiver<Input>) {
         loop {
+            if !self.prompts.is_empty() {
+                self.expire_prompts();
+            }
             let input = match inputs.recv_timeout(Duration::from_secs(1)) {
                 Ok(input) => input,
                 Err(RecvTimeoutError::Timeout) => {
                     self.lock_when_idle();
-                    self.expire_prompts();
                     continue;
                 }
                 Err(RecvTimeoutError::Disconnected) => break,
@@ -1548,6 +1602,7 @@ impl Dispatcher {
                     event,
                 } => self.worker_event(worker, origin, event),
                 Input::Prompt(prompt) => self.prompt(prompt),
+                Input::SshUnlock(ready) => self.ssh_unlock(ready),
             }
         }
         let open: Vec<u64> = self.prompts.keys().copied().collect();
@@ -1583,11 +1638,16 @@ impl Daemon {
     /// agent (tests, snapshots).
     pub fn start_with(store: Arc<Store>, ssh_agent: bool) -> Daemon {
         let (input, inputs) = channel();
-        let prompts = std::sync::Mutex::new(input.clone());
-        let bridge = Arc::new(Bridge::new(move |prompt| {
-            let input = prompts.lock().unwrap_or_else(|p| p.into_inner());
-            let _ = input.send(Input::Prompt(prompt));
-        }));
+        let prompts = input.clone();
+        let unlocks = input.clone();
+        let bridge = Arc::new(Bridge::new(
+            move |prompt| {
+                let _ = prompts.send(Input::Prompt(prompt));
+            },
+            move |ready| {
+                let _ = unlocks.send(Input::SshUnlock(ready));
+            },
+        ));
         let mut ssh = ssh::Host::new(bridge, ssh_agent);
         ssh.reload(&store.read_settings());
         let ssh_status = ssh.status();
@@ -1810,6 +1870,109 @@ mod tests {
         drop(app);
         assert!(!answer.recv().unwrap());
         drop(cli);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn ssh_socket_waits_for_unlock_at_startup() {
+        use std::process::Command as Process;
+        // Run with an isolated socket without changing the test runner's environment.
+        if std::env::var_os("HUSHJAR_TEST_SSH_CHILD").is_none() {
+            // Keep the socket path below the Unix limit even with a long macOS TMPDIR.
+            let dir = std::path::Path::new("/tmp").join(format!("hj-{}", uuid::Uuid::new_v4()));
+            std::fs::create_dir(&dir).unwrap();
+            let status = Process::new(std::env::current_exe().unwrap())
+                .arg("ssh_socket_waits_for_unlock_at_startup")
+                .env("HUSHJAR_TEST_SSH_CHILD", "1")
+                .env("XDG_RUNTIME_DIR", &dir)
+                .status()
+                .unwrap();
+            let _ = std::fs::remove_dir_all(dir);
+            assert!(status.success());
+            return;
+        }
+        if !Process::new("which")
+            .args(["ssh-add", "ssh-keygen"])
+            .output()
+            .is_ok_and(|o| o.status.success())
+        {
+            eprintln!("Skipping SSH socket test: OpenSSH tools are unavailable");
+            return;
+        }
+        let (store, dir) = store_with_account("every");
+        let key = dir.join("test-key");
+        let status = Process::new("ssh-keygen")
+            .args(["-q", "-t", "ed25519", "-N", "", "-f"])
+            .arg(&key)
+            .status()
+            .unwrap();
+        assert!(status.success());
+        let daemon = Daemon::start(store.clone());
+        let (app, rx) = daemon.connect();
+        app.send(Request::Subscribe);
+        assert!(matches!(next(&rx), Message::Welcome { .. }));
+        let Message::SshStatus(status) = next(&rx) else {
+            panic!("missing agent status")
+        };
+        let socket = status.socket.unwrap();
+        assert_eq!(status.keys, 0);
+        let list = || {
+            Process::new("ssh-add")
+                .arg("-L")
+                .env("SSH_AUTH_SOCK", &socket)
+                .stdout(std::process::Stdio::piped())
+                .spawn()
+                .unwrap()
+        };
+        let mut denied = list();
+        let Message::SshUnlock { id } = next(&rx) else {
+            panic!("missing unlock request")
+        };
+        app.send(Request::Answer { id, allow: false });
+        assert!(matches!(next(&rx), Message::AskDone { .. }));
+        assert_eq!(denied.wait().unwrap().code(), Some(1));
+
+        let mut waiting = list();
+        assert!(matches!(next(&rx), Message::SshUnlock { .. }));
+        let (ready, second) = channel();
+        daemon.input.send(Input::SshUnlock(ready)).unwrap();
+        assert!(waiting.try_wait().unwrap().is_none());
+        let mut item = Item::new(ItemKind::SshKey, None, None);
+        item.ssh_key.private_key = std::fs::read_to_string(&key).unwrap();
+        let mut vault = Vault::default();
+        vault.items.push(item);
+        daemon
+            .input
+            .send(Input::Worker {
+                worker: 0,
+                origin: None,
+                event: Event::Unlocked {
+                    vault,
+                    synced_at: None,
+                },
+            })
+            .unwrap();
+        let output = waiting.wait_with_output().unwrap();
+        assert!(output.status.success());
+        assert!(output.stdout.starts_with(b"ssh-ed25519 "));
+        second.recv_timeout(Duration::from_secs(2)).unwrap();
+        assert!(matches!(
+            next(&rx),
+            Message::SshStatus(SshStatus { keys: 1, .. })
+        ));
+        assert!(matches!(next(&rx), Message::AskDone { .. }));
+        store
+            .write_settings(&serde_json::json!({"prefs": {"ssh_agent_enabled": false}}))
+            .unwrap();
+        app.send(Request::ReloadSettings);
+        assert!(matches!(
+            next(&rx),
+            Message::SshStatus(SshStatus { socket: Err(_), .. })
+        ));
+        assert!(!std::path::Path::new(&socket).exists());
+        daemon.stop();
+        daemon.wait();
         let _ = std::fs::remove_dir_all(dir);
     }
 

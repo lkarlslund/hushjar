@@ -78,6 +78,12 @@ impl fmt::Debug for AgentKey {
 /// on offer then, or the request fails). Return only keys from unlocked
 /// accounts whose **Use in SSH agent** switch is on.
 pub trait KeySource: Send + Sync {
+    /// Initial lookup for a list or sign request. This may wait for unlock.
+    /// The check after approval always uses `keys` and must not unlock again.
+    fn request_keys(&self) -> Vec<AgentKey> {
+        self.keys()
+    }
+
     /// The keys currently on offer. Called often; keep it cheap.
     fn keys(&self) -> Vec<AgentKey>;
 }

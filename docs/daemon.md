@@ -200,8 +200,12 @@ applied by the app.
 
 ## SSH agent
 
-The SSH agent runs in the daemon and offers the keys of the unlocked
-accounts, with or without the app. Each key, or the default, has one of
+When enabled, the SSH agent listens as soon as the daemon starts. If no
+keys are available and an account is locked, a list or sign request opens
+the app's unlock form. Concurrent requests wait up to one minute for keys.
+Without the app, the agent only offers keys from already unlocked accounts.
+
+Each key, or the default, has one of
 three modes: never ask, ask the first time (until the account locks), or
 ask every time. The daemon puts questions to the app (`Ask`); without an
 app, or when nobody answers within a minute, the request is refused. A

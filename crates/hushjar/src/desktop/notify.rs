@@ -1,5 +1,4 @@
-//! Desktop notifications with buttons, used for SSH agent approval prompts
-//! while the window is hidden.
+//! Desktop notifications for requests when the window cannot get focus.
 //!
 //! On Linux this is `org.freedesktop.Notifications` on the session bus. KDE
 //! Plasma and GNOME show actions as buttons. The action [`DEFAULT`] is not
@@ -41,6 +40,19 @@ pub struct Notification {
 }
 
 impl Notification {
+    pub fn unlock() -> Self {
+        Self {
+            summary: "SSH unlock request".into(),
+            body: "Open Hushjar to unlock your SSH keys.".into(),
+            actions: vec![
+                (DEFAULT.into(), "Show Hushjar".into()),
+                (DENY.into(), "Deny".into()),
+            ],
+            urgency: Urgency::Critical,
+            timeout: None,
+        }
+    }
+
     /// An approval prompt with Allow and Deny buttons, where clicking the
     /// notification itself answers [`DEFAULT`] (show the window). It does
     /// not expire on its own; the app closes it with [`Notifier::close`]

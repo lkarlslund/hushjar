@@ -20,6 +20,8 @@ export global SignInData {
 
 // The locked pane's PIN unlock.
 export global UnlockData {
+    in property <bool> ssh-waiting;
+    callback cancel-ssh();
     in property <bool> pin-available;
     in-out property <bool> use-password;
     // A key is kept and the system can confirm the user.

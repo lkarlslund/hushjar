@@ -219,6 +219,7 @@ component TopBar inherits Rectangle {
 
 export component AppWindow inherits Window {
     title: "Hushjar";
+    always-on-top: root.ssh-prompt != "" || (UnlockData.ssh-waiting && root.mode == PaneMode.locked);
     icon: @image-url("icons/jar.svg");
     preferred-width: 1180px;
     preferred-height: 740px;

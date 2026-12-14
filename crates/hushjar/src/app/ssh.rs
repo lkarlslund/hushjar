@@ -5,7 +5,7 @@ use super::*;
 
 /// A program waiting for the user to allow the use of an SSH key.
 pub(super) struct Prompt {
-    id: u64,
+    pub(super) id: u64,
     pub text: String,
     pub details: String,
     pub deadline: Instant,
@@ -98,6 +98,48 @@ pub(super) fn change_ssh_setting(
     render_ssh_settings(win, st);
 }
 
+fn present(win: &AppWindow, st: &Shared) {
+    integration::set_window_visible(win, st, true);
+    crate::platform::request_attention(win);
+}
+
+pub(super) fn show_ssh_unlock(win: &AppWindow, st: &Shared, id: u64) {
+    st.borrow_mut().ssh_unlock = Some(id);
+    win.global::<crate::UnlockData>().set_ssh_waiting(true);
+    present(win, st);
+    sync_prompt_note(win, st);
+    update_tray_status(st);
+    // Changing panes would discard work in progress.
+    let editing = {
+        let state = st.borrow();
+        state.draft.is_some()
+            || state.sends.has_draft()
+            || state.transfer.is_active()
+            || state.shown == Shown::SignIn
+    };
+    if editing {
+        toast(
+            win,
+            st,
+            "SSH is waiting. Select a locked account to unlock it.",
+        );
+        return;
+    }
+    // Keep the user's choice when a locked account is already selected.
+    let key = {
+        let state = st.borrow();
+        state
+            .rows
+            .iter()
+            .find(|r| r.locked && Some(&r.key) == state.selected.as_ref())
+            .or_else(|| state.rows.iter().find(|r| r.locked))
+            .map(|r| r.key.clone())
+    };
+    if let Some(key) = key {
+        activate(win, st, &key);
+    }
+}
+
 /// The daemon asks whether a program may use an SSH key.
 pub(super) fn show_prompt(win: &AppWindow, st: &Shared, id: u64, text: String, details: String) {
     let client = st.borrow().client.clone();
@@ -108,12 +150,19 @@ pub(super) fn show_prompt(win: &AppWindow, st: &Shared, id: u64, text: String, d
         deadline: Instant::now() + PROMPT_TIMEOUT,
         client,
     });
+    present(win, st);
     render_prompt(win, st);
-    crate::platform::request_attention(win);
 }
 
 /// The prompt was answered elsewhere or timed out.
 pub(super) fn prompt_done(win: &AppWindow, st: &Shared, id: u64) {
+    if st.borrow().ssh_unlock == Some(id) {
+        st.borrow_mut().ssh_unlock = None;
+        win.global::<crate::UnlockData>().set_ssh_waiting(false);
+        sync_prompt_note(win, st);
+        update_tray_status(st);
+        return;
+    }
     st.borrow_mut().prompts.retain(|p| p.id != id);
     render_prompt(win, st);
 }
