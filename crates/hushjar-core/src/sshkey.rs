@@ -121,10 +121,14 @@ fn pkcs8_encrypted(text: &str, passphrase: Option<&str>) -> Result<PrivateKey, S
     let der = pem_to_der(text, "ENCRYPTED PRIVATE KEY")?;
     let info = EncryptedPrivateKeyInfoRef::try_from(der.as_slice())
         .map_err(|_| SshKeyError::Unreadable)?;
-    let plain = info.decrypt(pass).map_err(|e| match e {
-        pkcs8::Error::EncryptedPrivateKey(_) => SshKeyError::WrongPassphrase,
-        _ => SshKeyError::Unreadable,
-    })?;
+    // The wrapper has been read, so a failure from here on is the passphrase.
+    // It usually fails the padding check, but about one time in 256 the
+    // garbage ends in valid padding and fails as DER instead (or, rarer
+    // still, is DER but no key).
+    let plain = info
+        .decrypt(pass)
+        .map_err(|_| SshKeyError::WrongPassphrase)?;
+    PrivateKeyInfoRef::try_from(plain.as_bytes()).map_err(|_| SshKeyError::WrongPassphrase)?;
     from_pkcs8_der(plain.as_bytes())
 }
 

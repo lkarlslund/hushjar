@@ -3074,14 +3074,14 @@ mod tests {
         );
     }
 
+    /// A store in a folder of its own. Tests run in parallel, and the clock
+    /// alone is no name: on macOS it ticks in microseconds, so two tests got
+    /// the same folder and one removed it under the other.
     fn temp_store() -> (Arc<Store>, std::path::PathBuf) {
         let dir = std::env::temp_dir().join(format!(
             "hushjar-daemon-{}-{}",
             std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
+            uuid::Uuid::new_v4()
         ));
         (Arc::new(Store::open(dir.clone()).unwrap()), dir)
     }

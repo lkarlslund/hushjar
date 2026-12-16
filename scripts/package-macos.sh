@@ -27,6 +27,10 @@ install -m 0755 target/release/hushjar "$app/Contents/MacOS/hushjar"
 install -m 0755 target/release/huja "$app/Contents/MacOS/huja"
 install -m 0644 packaging/macos/Hushjar.icns "$app/Contents/Resources/Hushjar.icns"
 sed "s/@VERSION@/${number:-0}/g" packaging/macos/Info.plist > "$app/Contents/Info.plist"
+# Sign the helper first: signing the bundle signs only its main program and
+# then checks the rest. The arm64 linker signs every binary on its own, the
+# x86_64 one does not, so only Intel builds failed here.
+codesign --force --sign - "$app/Contents/MacOS/huja"
 codesign --force --sign - "$app"
 
 zip=dist/hushjar-$version-macos-$arch.zip
