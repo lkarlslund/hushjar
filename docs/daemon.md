@@ -12,6 +12,19 @@ desktop.
   the socket, so `huja` reaches the same unlocked accounts.
 - **`huja`** connects the same way. When nothing answers it starts
   `huja daemon`, a daemon without a window, in the background.
+- **A service manager** can start `huja daemon` at login, so the SSH agent
+  is there before anything runs `huja`: the systemd user unit
+  `packaging/systemd/huja.service` (shipped in the huja packages, not
+  enabled) and the launchd agent `packaging/macos/io.github.lkarlslund.huja.plist`,
+  see "SSH agent without the app" in [cli.md](cli.md). Both restart the
+  daemon only after a failure: `huja daemon` exits 0 on a stop that a client
+  asked for (the app quitting, `huja stop-agent`, an upgrade) and also when
+  a daemon already runs, so the manager neither fights those stops nor loops
+  when `huja` or the app got there first. A daemon of another version held
+  by an app, and a failure to listen, exit 1 and are retried (the systemd
+  unit gives up after 5 tries in 5 minutes). A daemon started by `huja`
+  rather than the manager is not in the unit: the unit shows inactive while
+  it serves.
 - **A second launch of the app** finds an app already connected (the
   welcome says so), asks it to show its window and ends.
 - **Quitting the app** stops the daemon wherever it runs, locking every

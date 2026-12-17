@@ -60,6 +60,7 @@ package_huja() {
     optdepends=('openssh: ssh-add and ssh to use the vault keys through the agent')
     cd "$pkgbase-$pkgver"
     install -Dm0755 target/release/huja "$pkgdir/usr/bin/huja"
+    install -Dm0644 packaging/systemd/huja.service "$pkgdir/usr/lib/systemd/user/huja.service"
     install -Dm0644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
     install -Dm0644 docs/cli.md "$pkgdir/usr/share/doc/$pkgname/cli.md"
 }

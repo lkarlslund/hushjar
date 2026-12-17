@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- launchd agent that runs the Hushjar background service (and with it the
+     SSH agent) at login. Replace @HUJA@ with the full path of huja; see
+     "SSH agent without the app" in cli.md. -->
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>io.github.lkarlslund.huja</string>
+    <key>ProgramArguments</key>
+    <array>
+        <string>@HUJA@</string>
+        <string>daemon</string>
+    </array>
+    <key>RunAtLoad</key>
+    <true/>
+    <!-- Restart only after a failure. A stop that someone asked for (quitting
+         the app, huja stop-agent, an upgrade) exits 0 and stays stopped. -->
+    <key>KeepAlive</key>
+    <dict>
+        <key>SuccessfulExit</key>
+        <false/>
+    </dict>
+    <key>ThrottleInterval</key>
+    <integer>10</integer>
+    <key>ProcessType</key>
+    <string>Background</string>
+</dict>
+</plist>

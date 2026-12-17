@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # Builds a release and packs it as dist/hushjar-<version>-macos-<arch>.zip
 # containing Hushjar.app (with huja inside), and
-# dist/huja-<version>-macos-<arch>.zip with huja alone. Run on a Mac (or a macOS CI runner). The app is
-# signed ad hoc, so Gatekeeper asks for confirmation on first launch; real
+# dist/huja-<version>-macos-<arch>.zip with huja alone and the launchd agent
+# that starts its background service at login. Run on a Mac (or a macOS CI
+# runner). The app is signed ad hoc, so Gatekeeper asks for confirmation on first launch; real
 # distribution needs a Developer ID signature and notarisation.
 # Pass --no-build to pack an existing target/release build.
 set -euo pipefail
@@ -44,6 +45,7 @@ rm -rf "$cli" "$cli.zip"
 mkdir -p "$cli"
 install -m 0755 target/release/huja "$cli/huja"
 install -m 0644 docs/cli.md "$cli/cli.md"
+install -m 0644 packaging/macos/io.github.lkarlslund.huja.plist "$cli/io.github.lkarlslund.huja.plist"
 codesign --force --sign - "$cli/huja"
 ditto -c -k --keepParent "$cli" "$cli.zip"
 rm -rf "$cli"

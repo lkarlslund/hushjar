@@ -37,6 +37,8 @@ stage=dist/$cli
 rm -rf "$stage"
 install -Dm0755 target/release/huja "$stage/bin/huja"
 install -Dm0644 docs/cli.md "$stage/share/doc/huja/cli.md"
+# An example: change ExecStart to the prefix's bin/huja before using it.
+install -Dm0644 packaging/systemd/huja.service "$stage/share/doc/huja/huja.service"
 tar -C dist -czf "dist/$cli.tar.gz" "$cli"
 rm -rf "$stage"
 echo "dist/$cli.tar.gz"

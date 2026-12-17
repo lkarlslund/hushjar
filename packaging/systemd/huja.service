@@ -1,0 +1,24 @@
+[Unit]
+Description=Hushjar background service and SSH agent
+Documentation=https://github.com/lkarlslund/hushjar/blob/main/docs/cli.md
+# Not enabled by default. Enable it with: systemctl --user enable --now huja.service
+# Gives up after 5 failed starts in 5 minutes (a daemon of another version that
+# the app holds makes `huja daemon` fail until the app quits).
+StartLimitIntervalSec=300
+StartLimitBurst=5
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/huja daemon
+# Restart only when the daemon dies or fails. A stop that someone asked for
+# (quitting the app, huja stop-agent, an upgrade replacing it) exits 0 and
+# stays stopped, and so does starting beside a daemon that already runs.
+Restart=on-failure
+RestartSec=10
+# To keep the data in another folder:
+#   systemctl --user edit huja.service
+#   [Service]
+#   Environment=HUSHJAR_DATA_DIR=/path
+
+[Install]
+WantedBy=default.target

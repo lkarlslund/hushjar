@@ -44,4 +44,6 @@ replaces = "hushjar (<< 116)"
 assets = [
     ["target/release/huja", "usr/bin/", "755"],
     ["../../docs/cli.md", "usr/share/doc/huja/", "644"],
+    # Not enabled by default: systemctl --user enable --now huja
+    ["../../packaging/systemd/huja.service", "usr/lib/systemd/user/", "644"],
 ]

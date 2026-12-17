@@ -103,6 +103,7 @@ name). `--` ends the options: `huja get -- --odd-name`.
 | `login-requests` | other devices' requests to log in with this device's approval | `ID<TAB>PHRASE<TAB>DEVICE<TAB>IP<TAB>CREATED<TAB>ACCOUNT` per request |
 | `approve-login ID`, `deny-login ID` | answers a login request: approving gives that device the account | nothing |
 | `sync` | syncs the unlocked accounts with their servers | nothing |
+| `ssh-agent [-s\|-c\|-f]` | starts the background service when needed and prints the shell code that sets `SSH_AUTH_SOCK` to its SSH agent: `-s` sh (the default, also picked by `$SHELL`), `-c` csh, `-f` fish. Fails when the agent is switched off. See [SSH agent without the app](#ssh-agent-without-the-app) | `SSH_AUTH_SOCK='…'; export SSH_AUTH_SOCK;` |
 | `stop-agent` | stops the background service, locking everything | nothing |
 | `daemon` | runs the background service in the foreground | nothing |
 | `usage` | | this guide |
@@ -115,6 +116,81 @@ before approving it.
 
 The background service starts by itself when needed. Without the app it
 locks the accounts after the "Lock after" time of the settings without use.
+
+### SSH agent without the app
+
+The background service hosts the SSH agent, so the vault's SSH keys work
+over SSH or on a server with `huja` alone. Point `ssh` at the agent with
+the shell code `huja ssh-agent` prints, for example in `~/.bashrc` or
+`~/.zshrc`:
+
+```
+eval "$(huja ssh-agent)"
+```
+
+(csh: `eval \`huja ssh-agent -c\``; fish: `huja ssh-agent -f | source`.)
+This starts the service when none runs, so the socket exists afterwards.
+The socket is `$XDG_RUNTIME_DIR/hushjar/ssh-agent.sock` (macOS:
+`$TMPDIR/hushjar/ssh-agent.sock`). `huja ssh-agent` fails with a message
+when the agent is switched off (`huja settings` shows `ssh-agent`).
+
+Until an account is unlocked the agent offers no keys (`ssh-add -L` says so
+and exits 1): run `huja unlock`. Without the app nothing can ask you, so
+what asks for approval is refused. A key's mode is "first" (ask once) unless
+changed, so the keys do not sign yet. Choose which keys sign unasked:
+
+```
+huja settings set ssh-key.NAME never    # one key (an item's name or ID)
+huja settings set ssh-ask never         # every key without a setting of its own
+```
+
+Loosening needs the app's OK or the master password typed into
+`huja unlock`; both commands succeed without the app only after
+`huja unlock`.
+
+**To have the service already running after login** (so `ssh` works before
+any `huja` command):
+
+- **Linux (systemd).** The `huja` Arch and Ubuntu packages install
+  `/usr/lib/systemd/user/huja.service`; it is not enabled for you:
+
+  ```
+  systemctl --user enable --now huja.service
+  ```
+
+  From a tarball, copy `share/doc/huja/huja.service` to
+  `~/.config/systemd/user/`, set `ExecStart` to your `huja` and run the same
+  command. To use another data folder, `systemctl --user edit huja.service`
+  and add `[Service]` `Environment=HUSHJAR_DATA_DIR=/path`.
+  The unit restarts the service only after a crash (`Restart=on-failure`).
+  Quitting the app, `huja stop-agent` and an upgrade that replaces the
+  service are stops it asked for and end with exit 0, so they stay stopped
+  until the next login; the next `huja` command starts a service of its own,
+  outside the unit. Starting the unit while a service already runs (started
+  by `huja` or the app) does nothing and ends at once with exit 0. After an
+  upgrade, a newer `huja` replaces the old service itself; `systemctl --user
+  restart huja.service` does the same through systemd.
+- **macOS (launchd).** The `huja-…-macos` zip holds
+  `io.github.lkarlslund.huja.plist`. Put `huja` where it will stay (for
+  example `~/.local/bin`, or `/Applications/Hushjar.app/Contents/MacOS/huja`
+  inside the app) and install the agent with its path:
+
+  ```
+  sed "s|@HUJA@|$HOME/.local/bin/huja|" io.github.lkarlslund.huja.plist \
+    > ~/Library/LaunchAgents/io.github.lkarlslund.huja.plist
+  launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/io.github.lkarlslund.huja.plist
+  ```
+
+  It starts at each login and restarts the service only after a crash.
+  Remove it with `launchctl bootout gui/$(id -u)/io.github.lkarlslund.huja`.
+  Move `huja` and the path inside the plist stops matching.
+- **Windows.** The agent is the named pipe `\\.\pipe\openssh-ssh-agent`,
+  which Windows OpenSSH uses without `SSH_AUTH_SOCK`, so `huja ssh-agent`
+  only starts the service and sets nothing. Nothing starts the service at
+  login yet: run `huja ssh-agent` (or any `huja` command) after logging in.
+  The pipe is also the one of the Windows "OpenSSH Authentication Agent"
+  service; stop that service, or set `HUSHJAR_SSH_AGENT_PIPE` for the
+  service, if they collide.
 
 ### Signing in
 
