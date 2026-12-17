@@ -86,6 +86,8 @@ pub enum Cmd {
     Lock,
     Sync,
     StopAgent,
+    /// The full-screen terminal UI.
+    Configure,
     /// Prints the shell code that points `SSH_AUTH_SOCK` at the agent.
     SshAgent {
         shell: Option<crate::ssh_agent::Shell>,
@@ -252,6 +254,8 @@ Commands:
   send link SEND              print a Send's link
   ssh-agent [-s | -c | -f]    print shell code that sets SSH_AUTH_SOCK (sh, csh or fish);
                               use eval \"$(huja ssh-agent)\"
+  configure                   accounts, settings and approvals on a full-screen
+                              terminal (for people, not scripts)
   stop-agent                  stop the Hushjar daemon
   daemon                      run the daemon in the foreground
   help, --help                show this text
@@ -350,7 +354,7 @@ fn spec(command: &str) -> Option<Spec> {
     const GENERATE: [&str; 4] = ["no-symbols", "only-numbers", "nonconfusables", "diceware"];
     Some(match command {
         "help" | "usage" | "version" | "daemon" | "status" | "unlocked" | "lock" | "sync"
-        | "stop-agent" => plain((0, 0)),
+        | "stop-agent" | "configure" => plain((0, 0)),
         "ssh-agent" => Spec {
             values: none,
             flags: &["sh", "csh", "fish"],
@@ -635,6 +639,7 @@ pub fn parse(tokens: &[String]) -> Result<Args, Error> {
         "lock" => Cmd::Lock,
         "sync" => Cmd::Sync,
         "stop-agent" => Cmd::StopAgent,
+        "configure" => Cmd::Configure,
         "ssh-agent" => {
             let chosen: Vec<_> = [
                 (p.flag("sh"), crate::ssh_agent::Shell::Sh),
@@ -1140,6 +1145,7 @@ mod tests {
         assert!(matches!(cmd("rm x"), Cmd::Remove { .. }));
         assert!(matches!(cmd("totp x"), Cmd::Code { .. }));
         assert_eq!(cmd("stop-agent"), Cmd::StopAgent);
+        assert_eq!(cmd("configure"), Cmd::Configure);
         assert_eq!(cmd("stop"), Cmd::StopAgent);
         assert_eq!(cmd("ssh-agent"), Cmd::SshAgent { shell: None });
         assert_eq!(

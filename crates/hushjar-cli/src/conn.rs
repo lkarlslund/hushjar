@@ -1,7 +1,9 @@
 //! The connection to the daemon, starting it when needed, and running it.
 //!
-//! `huja` never subscribes: the daemon then sends it only the answers to its
-//! own requests, without vaults.
+//! `huja` never subscribes, but for `huja configure`, which subscribes as a
+//! terminal approver: the daemon sends it only the answers to its own
+//! requests (and the approver the accounts' state and the questions),
+//! without vaults.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -193,6 +195,12 @@ impl Conn {
         self.client.send(request);
     }
 
+    /// The client, its messages and the accounts the welcome listed, for a
+    /// client that reads the messages itself (`huja configure`).
+    pub fn into_parts(self) -> (Client, Receiver<Message>, Vec<AccountInfo>) {
+        (self.client, self.messages, self.accounts)
+    }
+
     pub fn command(&self, account: &str, command: Command) {
         self.client.command(account, command);
     }
@@ -204,7 +212,7 @@ impl Conn {
         let left = deadline.saturating_duration_since(Instant::now());
         match self.messages.recv_timeout(left) {
             Ok(Message::Asking) => {
-                eprintln!("huja: waiting for your OK in Hushjar's window");
+                eprintln!("huja: waiting for your OK in Hushjar's window or huja configure");
                 *deadline = (*deadline).max(Instant::now() + ssh::PROMPT_TIMEOUT + QUICK);
                 self.next(deadline, what)
             }

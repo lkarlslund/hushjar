@@ -26,7 +26,9 @@ desktop.
   rather than the manager is not in the unit: the unit shows inactive while
   it serves.
 - **A second launch of the app** finds an app already connected (the
-  welcome says so), asks it to show its window and ends.
+  welcome says so), asks it to show its window and ends. A terminal
+  approver (`huja configure`) is no app: with only one connected, the app
+  starts as usual.
 - **Quitting the app** stops the daemon wherever it runs, locking every
   account, as quitting did before there was a daemon. `huja stop-agent` does
   the same from the command line.
@@ -81,7 +83,8 @@ Requests (`hushjar_daemon::daemon::Request`):
 | `Account { account, command }` | the worker's events; the empty account is this client's sign-in worker (see "Signing in" below) |
 | `NewSignIn` | starts a fresh sign-in worker for this client |
 | `CancelSecurityKey` | stops this client's wait for a security key |
-| `Subscribe` | every account's state, replayed as events, then all changes |
+| `Subscribe` | every account's state, replayed as events, then all changes; the client is an app from then on |
+| `SubscribeApprover` | as `Subscribe`, without vaults, for a terminal approver (`huja configure`); see "Terminal approvers" below |
 | `Show` | the subscribed app shows its window |
 | `List` | `Items`: items (no secrets; those in the trash too, marked), folders, organisations and collections of the unlocked accounts |
 | `Get { account, id }` | `Item`: one item with its secrets |
@@ -91,14 +94,31 @@ Requests (`hushjar_daemon::daemon::Request`):
 | `ReloadSettings` | the SSH agent reads its settings again |
 | `ChangeSetting(setting)` | `SettingsChanged` (or `Denied`): one setting the daemon reads is written to the settings file |
 | `ForgetSshApprovals` | every "first time" SSH key asks again |
-| `Answer { id, allow }` | the user's answer to an `Ask`; only a subscriber may answer |
+| `Answer { id, allow }` | the user's answer to an `Ask`; only an app or a terminal approver may answer, never a question about its own request |
 
-Besides the answers, the daemon sends subscribers `SshStatus` when the SSH
-agent changes, `Ask` when a question waits for the user, `AskDone`
-when it no longer does, and `SettingsChanged` when a client changed a
-setting (the app reads the file again, so its next save keeps the
-change); a command-line client whose request waits for the user's answer
-gets `Asking`.
+Besides the answers, the daemon sends apps and terminal approvers
+`SshStatus` when the SSH agent changes, `Ask` (or `SshUnlock`) when a
+question waits for the user, `AskDone` when it no longer does, and
+`SettingsChanged` when a client changed a setting (the app reads the file
+again, so its next save keeps the change); a command-line client whose
+request waits for the user's answer gets `Asking`.
+
+## Terminal approvers
+
+`huja configure` subscribes with `SubscribeApprover`. A terminal approver:
+
+- hears every account's state (unlocked, locked, added, removed, and so
+  on) with the vaults left out, `SshStatus`, `SettingsChanged` and the
+  questions (`Ask`, `SshUnlock`, `AskDone`), and may `Answer` them, except
+  a question about its own request, which is never put to it;
+- is no app: the welcome's `app_running` leaves it out (so the app still
+  starts), `Show` does not reach it, and the daemon's idle lock goes on;
+- is the command line for its own requests: they pass the checks of
+  "Command-line access" below, so its loosening settings changes need the
+  app's or another approver's OK, or the master password typed into it.
+
+When the last app or approver that could answer a question goes away, the
+question is refused.
 
 ## Signing in
 
@@ -116,7 +136,8 @@ request it started for a saved account is dropped.
 
 ## Command-line access
 
-Clients that did not subscribe are the command line. With command-line
+Clients other than apps (`Subscribe`) are the command line, terminal
+approvers too. With command-line
 access off (Settings › Desktop, the `cli_access` preference; on by
 default), `List`, `Get`, `Sends`, `GetSend`, item changes (save, trash,
 restore, delete, archive, unarchive, move to an organisation, collections,
@@ -137,9 +158,10 @@ and folder changes, those commands and the account changes `LogOut`,
 user's OK in the app. The question names the item or the change ("huja
 wants to log out (email)", "huja wants to approve a login from Linux at
 192.0.2.4, fingerprint phrase …"), the account and the program that
-asked, with what started it. "First time" remembers each item, or each
-kind of account change, until its account locks. Without an app, a
-request that needs asking is turned down.
+asked, with what started it; a terminal approver may answer in place of the app.
+"First time" remembers each item, or each kind of account change, until
+its account locks. Without an app or approver other than the client
+asking, a request that needs asking is turned down.
 
 Signing in, unlocking with a PIN, the fingerprint phrase and the list of
 login requests never ask: signing in and unlocking take the master
@@ -174,7 +196,7 @@ protection (`cli_ask` or an SSH key's or the default SSH approval to fewer
 questions, a longer "Lock after", the SSH agent switched on, a key offered
 again) needs the user's OK in the app, whatever `cli_ask` says, unless
 every unlocked account has been vouched for (and at least one is
-unlocked). Without an app it is turned down. A change that tightens
+unlocked). Without an app or another approver it is turned down. A change that tightens
 (more questions, locking sooner, the agent or a key switched off,
 command-line access off) goes ahead. An allowed settings change is never
 remembered as "first time".
@@ -185,22 +207,23 @@ The worker tags each event with the client whose command caused it. The
 daemon then sends:
 
 - **State changes** (unlocked, synced, locked, removed, policies, live
-  status, PIN state) to every subscriber and to the client that asked.
+  status, PIN state) to every app and approver and to the client that
+  asked.
 - **Answers** (failures, two-step login steps, password checks, exports,
-  imports, fingerprints) only to the client that asked, or to every
-  subscriber when nobody asked (a background sync).
+  imports, fingerprints) only to the client that asked, or to every app
+  and approver when nobody asked (a background sync).
 - **Vault changes a client made** (saved, changed, imported, Send saved,
-  item actions) to that client as they are; the other subscribers get
-  `Refreshed` with the new vault, so the app does not mistake `huja`'s save
-  for the end of its own edit. A saved account signed in again gives the
-  others `Unlocked`.
+  item actions) to that client as they are; the other apps and approvers
+  get `Refreshed` with the new vault, so the app does not mistake `huja`'s
+  save for the end of its own edit. A saved account signed in again gives
+  the others `Unlocked`.
 
-Clients that did not subscribe (`huja`) get events with the vault left out:
-they ask for what they need with `List` and `Get`.
+Clients other than apps (`huja`, terminal approvers) get events with the
+vault left out: they ask for what they need with `List` and `Get`.
 
 When a client's sign-in worker signs in, it becomes the account's worker
-and the other subscribers get `AccountAdded`, followed by the account's
-state.
+and the other apps and approvers get `AccountAdded`, followed by the
+account's state.
 
 ## Syncing
 
@@ -223,7 +246,8 @@ server has been quiet for 2 seconds (at most 10 seconds after the first).
 With the app connected, the app locks: it knows when the user is active,
 when the screen locks and when the computer sleeps. Without it, the daemon
 locks every account once no client has asked for anything for the
-"Lock after" time of the settings (15 minutes unless changed; "Only when
+"Lock after" time of the settings (an open `huja configure` that is not
+used does not keep them unlocked) (15 minutes unless changed; "Only when
 Hushjar quits" never locks). Organisation vault-timeout policies are only
 applied by the app.
 
@@ -231,16 +255,19 @@ applied by the app.
 
 When enabled, the SSH agent listens as soon as the daemon starts. If no
 keys are available and an account is locked, a list or sign request opens
-the app's unlock form. Concurrent requests wait up to one minute for keys.
-Without the app, the agent only offers keys from already unlocked accounts.
+the app's unlock form (`SshUnlock`; `huja configure` offers to unlock an
+account instead). Once keys are offered the daemon ends the question and
+the request goes on. Concurrent requests wait up to one minute for keys.
+Without the app or an approver, the agent only offers keys from already
+unlocked accounts.
 
 Each key, or the default, has one of
 three modes: never ask, ask the first time (until the account locks), or
-ask every time. The daemon puts questions to the app (`Ask`); without an
-app, or when nobody answers within a minute, the request is refused. A
-daemon without the app therefore only signs with "never ask" keys.
+ask every time. The daemon puts questions to the apps and approvers
+(`Ask`); without one, or when nobody answers within a minute, the request
+is refused. A daemon without the app or `huja configure` therefore only
+signs with "never ask" keys.
 
 ## Not yet
 
-- Signing in to a new account needs the app.
 - Locking on screen lock and sleep is done by the app.

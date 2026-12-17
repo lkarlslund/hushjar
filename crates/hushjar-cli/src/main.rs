@@ -5,6 +5,7 @@
 mod accounts;
 mod args;
 mod commands;
+mod configure;
 mod conn;
 mod files;
 mod item_args;

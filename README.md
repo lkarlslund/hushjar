@@ -77,6 +77,7 @@ huja import chrome-passwords.csv
 printf 'Guest network: honeycomb\n' | huja send add --text-stdin --name Wi-Fi   # prints the link
 huja lock
 huja login-requests            # other devices asking to log in; huja approve-login ID
+huja configure                 # for people: accounts, settings and approvals on a full-screen terminal
 ```
 
 When the app isn't running, `huja` starts a background service that keeps the
@@ -86,6 +87,8 @@ Hushjar ask in its window before `huja` reads or changes an item; a master
 password typed into `huja unlock` skips the asking, so it also works over
 SSH. `huja` cannot loosen those approvals itself: a settings change that
 means fewer questions needs your OK in the window, or that master password.
+Without the app, `huja configure` open in a terminal asks those questions
+in its place, and those of the SSH agent.
 It adds and edits every type of item, and handles the trash, the archive,
 folders, organisations, attachments, exports, imports, Sends and the
 settings. `huja export` takes the master password on standard input, as the
@@ -98,8 +101,9 @@ needed), and the `huja` packages ship a systemd user unit
 (`systemctl --user enable --now huja.service`) and, for macOS, a launchd
 agent to have it running from login; see
 [SSH agent without the app](docs/cli.md#ssh-agent-without-the-app). Keys
-that ask for approval are refused when no app can ask: set them to `never`
-with `huja settings set ssh-key.NAME never`.
+that ask for approval are refused when neither the app nor `huja configure`
+is open to ask: set them to `never` with
+`huja settings set ssh-key.NAME never`.
 
 ## Install
 

@@ -45,8 +45,17 @@ pub enum Request {
     CancelSecurityKey,
     /// Asks for every account's state and all changes from now on, vaults
     /// included: what the app needs. Without it a client hears only the
-    /// answers to its own commands, and those without vaults.
+    /// answers to its own commands, and those without vaults. The client
+    /// counts as a running app from then on.
     Subscribe,
+    /// Subscribes as a terminal approver (`huja configure`): every
+    /// account's state and its changes without vaults, the SSH agent's
+    /// state, settings changes and the questions for the user, which it
+    /// may [`Request::Answer`]. It is not an app: it is not in
+    /// [`Message::Welcome`]'s `app_running`, hears no [`Request::Show`],
+    /// leaves the idle lock on, and its own requests pass the command
+    /// line's checks, so another approver or the app answers them.
+    SubscribeApprover,
     /// Asks the subscribed app to bring its window up (a second launch of
     /// the app does this, then quits).
     Show,
@@ -67,12 +76,12 @@ pub enum Request {
     ReloadSettings,
     /// Every "ask the first time" SSH key asks again.
     ForgetSshApprovals,
-    /// The user's answer to [`Message::Ask`]. Only an app (a subscriber)
-    /// may answer.
+    /// The user's answer to [`Message::Ask`]. Only an app or a terminal
+    /// approver may answer, and never a question about its own request.
     Answer { id: u64, allow: bool },
     /// Changes one setting in the settings file. Answered with
-    /// [`Message::SettingsChanged`] or [`Message::Denied`]; the apps hear
-    /// [`Message::SettingsChanged`] too.
+    /// [`Message::SettingsChanged`] or [`Message::Denied`]; the apps and
+    /// approvers hear [`Message::SettingsChanged`] too.
     ChangeSetting(Setting),
     /// Stops the daemon. Its accounts go with it, locked.
     Shutdown,
@@ -181,7 +190,8 @@ pub enum Message {
     /// [`Message::Event`]s.
     Welcome {
         accounts: Vec<AccountInfo>,
-        /// Whether an app (a subscriber) is connected already.
+        /// Whether an app (a subscriber) is connected already. Terminal
+        /// approvers do not count.
         app_running: bool,
     },
     /// Bring the window up ([`Request::Show`]).
@@ -213,7 +223,7 @@ pub enum Message {
     },
     /// A request this client may not make, or that cannot be answered now.
     Denied { message: String },
-    /// The SSH agent's state, sent to subscribers when it changes.
+    /// The SSH agent's state, sent to apps and approvers when it changes.
     SshStatus(SshStatus),
     /// Show the unlock form. Only unlocking a vault can release keys.
     SshUnlock { id: u64 },
@@ -230,7 +240,8 @@ pub enum Message {
     /// the app.
     Asking,
     /// The settings file changed through [`Request::ChangeSetting`]: the
-    /// answer to it, and news for the apps, which read the file again.
+    /// answer to it, and news for the apps and approvers, which read the
+    /// file again.
     SettingsChanged,
     /// The daemon is stopping.
     Closing,
@@ -412,7 +423,7 @@ fn vault_of(event: &Event) -> Option<&Vault> {
     }
 }
 
-/// The event with its vault left out, for clients that did not subscribe.
+/// The event with its vault left out, for clients other than apps.
 fn without_vault(event: Event) -> Event {
     let empty = Vault::default;
     match event {
@@ -585,12 +596,13 @@ fn idle_limit(store: &Store) -> Option<Duration> {
 }
 
 const CLI_OFF: &str = "Command-line access is turned off in Hushjar's settings";
-const CLI_NO_APP: &str = "this needs your OK in Hushjar's window, which isn't open; \
-     run huja unlock to use the account without asking";
-const CLI_REFUSED: &str = "not allowed in Hushjar's window";
-const CLI_UNANSWERED: &str = "no answer in Hushjar's window";
-const CLI_SETTING_NO_APP: &str = "this setting needs your OK in Hushjar's window, which isn't \
-     open, or the master password typed into huja unlock (after huja lock)";
+const CLI_NO_APP: &str = "this needs your OK in Hushjar's window or huja configure, and \
+     neither is open; run huja unlock to use the account without asking";
+const CLI_REFUSED: &str = "not allowed when asked";
+const CLI_UNANSWERED: &str = "nobody answered in time";
+const CLI_SETTING_NO_APP: &str = "this setting needs your OK in Hushjar's window or huja \
+     configure, and neither is open, or the master password typed into huja unlock (after \
+     huja lock)";
 
 /// When the command line must ask the app before it reads or changes an
 /// item (default: never).
@@ -634,6 +646,16 @@ enum Asker {
     },
 }
 
+impl Asker {
+    /// The client whose own request this is, which may not answer it.
+    fn client(&self) -> Option<ClientId> {
+        match self {
+            Asker::Cli { client, .. } => Some(*client),
+            Asker::Unlock(_) | Asker::Ssh(_) => None,
+        }
+    }
+}
+
 struct Dispatcher {
     store: Arc<Store>,
     input: Sender<Input>,
@@ -642,8 +664,11 @@ struct Dispatcher {
     clients: HashMap<ClientId, Sender<Message>>,
     /// Each client's sign-in worker and its number.
     sign_ins: HashMap<ClientId, (u64, Worker)>,
-    /// Clients that asked for everything ([`Request::Subscribe`]).
-    subscribers: HashSet<ClientId>,
+    /// The apps: clients that asked for everything ([`Request::Subscribe`]).
+    apps: HashSet<ClientId>,
+    /// Terminal approvers ([`Request::SubscribeApprover`]): they hear the
+    /// accounts' state without vaults and the questions, and may answer.
+    approvers: HashSet<ClientId>,
     /// The security key wait of each client's sign-in.
     key_cancels: HashMap<ClientId, Cancel>,
     /// When a client last asked for something, for the idle lock.
@@ -675,10 +700,81 @@ struct Dispatcher {
     /// for the export it asked it for.
     export_verified: HashMap<(ClientId, String), Instant>,
     /// How many apps are subscribed, for [`Daemon::app_running`].
-    apps: Arc<AtomicUsize>,
+    app_count: Arc<AtomicUsize>,
 }
 
 impl Dispatcher {
+    fn new(store: Arc<Store>, input: Sender<Input>, ssh_agent: bool) -> Dispatcher {
+        let prompts = input.clone();
+        let unlocks = input.clone();
+        let bridge = Arc::new(Bridge::new(
+            move |prompt| {
+                let _ = prompts.send(Input::Prompt(prompt));
+            },
+            move |ready| {
+                let _ = unlocks.send(Input::SshUnlock(ready));
+            },
+        ));
+        let mut ssh = ssh::Host::new(bridge, ssh_agent);
+        ssh.reload(&store.read_settings());
+        let ssh_status = ssh.status();
+        let mut dispatcher = Dispatcher {
+            store: store.clone(),
+            input,
+            next_worker: 0,
+            accounts: Vec::new(),
+            clients: HashMap::new(),
+            sign_ins: HashMap::new(),
+            apps: HashSet::new(),
+            approvers: HashSet::new(),
+            key_cancels: HashMap::new(),
+            last_use: Instant::now(),
+            ssh,
+            ssh_status,
+            prompts: HashMap::new(),
+            next_prompt: 1,
+            pids: HashMap::new(),
+            vouched: HashSet::new(),
+            typed_password: HashSet::new(),
+            sign_in_devices: SignInDevices::default(),
+            device_logins: HashMap::new(),
+            cli_allowed: HashSet::new(),
+            cli_mode: AskMode::Always,
+            export_verified: HashMap::new(),
+            app_count: Arc::new(AtomicUsize::new(0)),
+        };
+        for profile in store.profiles() {
+            let (worker_id, worker) = dispatcher.spawn_worker(Some(profile.clone()));
+            dispatcher.accounts.push(AccountEntry {
+                profile,
+                worker,
+                worker_id,
+                known: Known::default(),
+            });
+        }
+        dispatcher
+    }
+
+    /// The apps and the terminal approvers: who hears the accounts' state,
+    /// the SSH agent's and the questions for the user.
+    fn listeners(&self) -> Vec<ClientId> {
+        let mut listeners: Vec<ClientId> = self.apps.iter().copied().collect();
+        listeners.extend(self.approvers.iter().copied());
+        listeners.sort_unstable();
+        listeners
+    }
+
+    /// Who may answer a question asked for `asker`: every app and approver
+    /// but the client whose own request it is.
+    fn answerers(&self, asker: Option<ClientId>) -> Vec<ClientId> {
+        let mut answerers = self.listeners();
+        answerers.retain(|c| Some(*c) != asker);
+        answerers
+    }
+
+    fn count_apps(&self) {
+        self.app_count.store(self.apps.len(), Ordering::SeqCst);
+    }
     fn spawn_worker(&mut self, profile: Option<Profile>) -> (u64, Worker) {
         let id = self.next_worker;
         self.next_worker += 1;
@@ -693,9 +789,9 @@ impl Dispatcher {
         (id, worker)
     }
 
-    /// Sends an event, without vaults to clients that did not subscribe.
+    /// Sends an event, without vaults to clients other than apps.
     fn send_event(&mut self, client: ClientId, account: &str, event: Event) {
-        let event = if self.subscribers.contains(&client) {
+        let event = if self.apps.contains(&client) {
             event
         } else {
             without_vault(event)
@@ -722,8 +818,9 @@ impl Dispatcher {
             return;
         }
         self.sign_ins.remove(&client);
-        self.subscribers.remove(&client);
-        self.apps.store(self.subscribers.len(), Ordering::SeqCst);
+        self.apps.remove(&client);
+        self.approvers.remove(&client);
+        self.count_apps();
         // A security key wait or a login request nobody waits for ends.
         if let Some(cancel) = self.key_cancels.remove(&client) {
             cancel.cancel();
@@ -742,8 +839,7 @@ impl Dispatcher {
             .prompts
             .iter()
             .filter(|(_, p)| {
-                self.subscribers.is_empty()
-                    || matches!(p.asker, Asker::Cli { client: c, .. } if c == client)
+                p.asker.client() == Some(client) || self.answerers(p.asker.client()).is_empty()
             })
             .map(|(id, _)| *id)
             .collect();
@@ -752,15 +848,15 @@ impl Dispatcher {
         }
     }
 
-    fn tell_subscribers(&mut self, message: impl Fn() -> Message) {
-        let subscribers: Vec<ClientId> = self.subscribers.iter().copied().collect();
-        for subscriber in subscribers {
-            self.send(subscriber, message());
+    /// Sends the apps and the approvers a message.
+    fn tell_listeners(&mut self, message: impl Fn() -> Message) {
+        for listener in self.listeners() {
+            self.send(listener, message());
         }
     }
 
-    /// Offers the SSH keys of the unlocked vaults and tells the apps when
-    /// the agent's state changed.
+    /// Offers the SSH keys of the unlocked vaults and tells the apps and
+    /// approvers when the agent's state changed.
     fn offer_ssh_keys(&mut self) {
         self.ssh.offer(
             self.accounts
@@ -770,7 +866,7 @@ impl Dispatcher {
         let status = self.ssh.status();
         if status != self.ssh_status {
             self.ssh_status = status.clone();
-            self.tell_subscribers(|| Message::SshStatus(status.clone()));
+            self.tell_listeners(|| Message::SshStatus(status.clone()));
         }
         if !self.needs_ssh_unlock()
             && let Some(id) = self
@@ -808,8 +904,8 @@ impl Dispatcher {
         });
     }
 
-    /// An SSH key needs an approval: the apps ask the user. Without an app
-    /// there is nobody to ask, and the request is refused.
+    /// An SSH key needs an approval: the apps and approvers ask the user.
+    /// Without one there is nobody to ask, and the request is refused.
     fn prompt(&mut self, prompt: Prompt) {
         self.ask(Pending {
             text: prompt.text.clone(),
@@ -819,16 +915,18 @@ impl Dispatcher {
         });
     }
 
-    /// Puts a question to the apps, or refuses it when there is none.
+    /// Puts a question to the apps and approvers, or refuses it when there
+    /// is none. A client's own request is never put to that client.
     fn ask(&mut self, pending: Pending) {
-        if self.subscribers.is_empty() {
+        let answerers = self.answerers(pending.asker.client());
+        if answerers.is_empty() {
             self.refuse(pending.asker, CLI_NO_APP);
             return;
         }
         let id = self.next_prompt;
         self.next_prompt += 1;
         self.prompts.insert(id, pending);
-        for client in self.subscribers.clone() {
+        for client in answerers {
             if let Some(p) = self.prompts.get(&id) {
                 self.send(client, p.message(id));
             }
@@ -862,7 +960,7 @@ impl Dispatcher {
         let Some(pending) = self.prompts.remove(&id) else {
             return;
         };
-        self.tell_subscribers(|| Message::AskDone { id });
+        self.tell_listeners(|| Message::AskDone { id });
         match pending.asker {
             Asker::Unlock(waiting) if allow && self.ssh_status.keys > 0 => {
                 for ready in waiting {
@@ -886,9 +984,10 @@ impl Dispatcher {
     }
 
     /// Lets a command-line request through, turns it down, or asks the
-    /// app first. `None` when it was dealt with here.
+    /// app first. `None` when it was dealt with here. Every client but an
+    /// app is the command line here, terminal approvers too.
     fn check_command_line(&mut self, client: ClientId, request: Request) -> Option<Request> {
-        let app = self.subscribers.contains(&client);
+        let app = self.apps.contains(&client);
         if !app && matches!(request, Request::ChangeSetting(_)) {
             return self.check_setting(client, request);
         }
@@ -961,7 +1060,7 @@ impl Dispatcher {
         {
             return Some(request);
         }
-        if self.subscribers.is_empty() {
+        if self.answerers(Some(client)).is_empty() {
             self.deny(client, &request, CLI_NO_APP);
             return None;
         }
@@ -993,7 +1092,7 @@ impl Dispatcher {
         if !setting.loosens(&now) || vouched {
             return Some(request);
         }
-        if self.subscribers.is_empty() {
+        if self.answerers(Some(client)).is_empty() {
             self.deny(client, &request, CLI_SETTING_NO_APP);
             return None;
         }
@@ -1162,7 +1261,7 @@ impl Dispatcher {
                 }
             })
             .collect();
-        let app_running = !self.subscribers.is_empty();
+        let app_running = !self.apps.is_empty();
         self.send(
             client,
             Message::Welcome {
@@ -1228,8 +1327,8 @@ impl Dispatcher {
         }
         self.ssh.reload(&self.store.read_settings());
         self.offer_ssh_keys();
-        self.tell_subscribers(|| Message::SettingsChanged);
-        if !self.subscribers.contains(&client) {
+        self.tell_listeners(|| Message::SettingsChanged);
+        if !self.apps.contains(&client) && !self.approvers.contains(&client) {
             self.send(client, Message::SettingsChanged);
         }
     }
@@ -1304,31 +1403,31 @@ impl Dispatcher {
                     cancel.cancel();
                 }
             }
+            // Only an app has a window to show.
             Request::Show => {
-                let subscribers: Vec<ClientId> = self.subscribers.iter().copied().collect();
-                for subscriber in subscribers {
-                    self.send(subscriber, Message::Show);
+                let apps: Vec<ClientId> = self.apps.iter().copied().collect();
+                for app in apps {
+                    self.send(app, Message::Show);
                 }
             }
             Request::Subscribe => {
-                self.subscribers.insert(client);
-                self.apps.store(self.subscribers.len(), Ordering::SeqCst);
-                for index in 0..self.accounts.len() {
-                    self.introduce(client, index);
-                }
-                self.send(client, Message::SshStatus(self.ssh_status.clone()));
-                let waiting: Vec<Message> =
-                    self.prompts.iter().map(|(&id, p)| p.message(id)).collect();
-                for message in waiting {
-                    self.send(client, message);
-                }
+                self.approvers.remove(&client);
+                self.apps.insert(client);
+                self.count_apps();
+                self.catch_up(client);
+            }
+            Request::SubscribeApprover => {
+                self.apps.remove(&client);
+                self.approvers.insert(client);
+                self.count_apps();
+                self.catch_up(client);
             }
             Request::ReloadSettings => {
                 self.ssh.reload(&self.store.read_settings());
                 self.offer_ssh_keys();
             }
             Request::ForgetSshApprovals => self.ssh.bridge.forget_approvals(),
-            Request::Answer { id, allow } if self.subscribers.contains(&client) => {
+            Request::Answer { id, allow } if self.may_answer(client, id) => {
                 self.answer_prompt(id, allow, CLI_REFUSED)
             }
             Request::Answer { .. } => {}
@@ -1366,6 +1465,34 @@ impl Dispatcher {
         true
     }
 
+    /// Brings a new app or approver up to date: every account's state, the
+    /// SSH agent's, and the questions waiting that it may answer.
+    fn catch_up(&mut self, client: ClientId) {
+        for index in 0..self.accounts.len() {
+            self.introduce(client, index);
+        }
+        self.send(client, Message::SshStatus(self.ssh_status.clone()));
+        let waiting: Vec<Message> = self
+            .prompts
+            .iter()
+            .filter(|(_, p)| p.asker.client() != Some(client))
+            .map(|(&id, p)| p.message(id))
+            .collect();
+        for message in waiting {
+            self.send(client, message);
+        }
+    }
+
+    /// Whether `client` may answer question `id`: an app or approver, and
+    /// the question is not about its own request.
+    fn may_answer(&self, client: ClientId, id: u64) -> bool {
+        (self.apps.contains(&client) || self.approvers.contains(&client))
+            && self
+                .prompts
+                .get(&id)
+                .is_some_and(|p| p.asker.client() != Some(client))
+    }
+
     fn worker_event(&mut self, worker: u64, origin: Origin, event: Event) {
         // A client's sign-in worker.
         let signing_in = self
@@ -1377,7 +1504,7 @@ impl Dispatcher {
             if let Event::SignedIn { profile, .. } = &event {
                 self.sign_in_devices.forget(&profile.server, &profile.email);
                 if self.typed_password.contains(&(client, String::new()))
-                    && !self.subscribers.contains(&client)
+                    && !self.apps.contains(&client)
                 {
                     self.vouched.insert(profile.id.clone());
                 }
@@ -1409,7 +1536,7 @@ impl Dispatcher {
             self.offer_ssh_keys();
         }
         let origin = origin.filter(|c| self.clients.contains_key(c));
-        let mut everyone: Vec<ClientId> = self.subscribers.iter().copied().collect();
+        let mut everyone = self.listeners();
         if let Some(origin) = origin
             && !everyone.contains(&origin)
         {
@@ -1481,7 +1608,7 @@ impl Dispatcher {
             Event::Unlocked { .. } | Event::PasswordVerified | Event::SignedIn { .. } => {
                 if let Some(c) = origin
                     && self.clients.contains_key(&c)
-                    && !self.subscribers.contains(&c)
+                    && !self.apps.contains(&c)
                 {
                     if self.typed_password.contains(&(c, account.to_string())) {
                         self.vouched.insert(account.to_string());
@@ -1528,12 +1655,8 @@ impl Dispatcher {
                 self.accounts.len() - 1
             }
         };
-        let others: Vec<ClientId> = self
-            .subscribers
-            .iter()
-            .copied()
-            .filter(|c| *c != client)
-            .collect();
+        let mut others = self.listeners();
+        others.retain(|c| *c != client);
         for other in others {
             self.send(
                 other,
@@ -1547,9 +1670,10 @@ impl Dispatcher {
 
     /// While no app is connected, the daemon locks the accounts once they
     /// have gone unused for the "Lock after" time. With an app connected,
-    /// the app does it: it knows when the user is active.
+    /// the app does it: it knows when the user is active. A terminal
+    /// approver does not: an open `huja configure` is no sign of use.
     fn lock_when_idle(&mut self) {
-        if !self.subscribers.is_empty() {
+        if !self.apps.is_empty() {
             self.last_use = Instant::now();
             return;
         }
@@ -1586,7 +1710,7 @@ impl Dispatcher {
                 } => self.connect(client, outbox, pid),
                 Input::Disconnect { client } => {
                     self.disconnect(client);
-                    if self.subscribers.is_empty() {
+                    if self.apps.is_empty() {
                         self.last_use = Instant::now();
                     }
                 }
@@ -1638,53 +1762,8 @@ impl Daemon {
     /// agent (tests, snapshots).
     pub fn start_with(store: Arc<Store>, ssh_agent: bool) -> Daemon {
         let (input, inputs) = channel();
-        let prompts = input.clone();
-        let unlocks = input.clone();
-        let bridge = Arc::new(Bridge::new(
-            move |prompt| {
-                let _ = prompts.send(Input::Prompt(prompt));
-            },
-            move |ready| {
-                let _ = unlocks.send(Input::SshUnlock(ready));
-            },
-        ));
-        let mut ssh = ssh::Host::new(bridge, ssh_agent);
-        ssh.reload(&store.read_settings());
-        let ssh_status = ssh.status();
-        let apps = Arc::new(AtomicUsize::new(0));
-        let mut dispatcher = Dispatcher {
-            store: store.clone(),
-            input: input.clone(),
-            next_worker: 0,
-            accounts: Vec::new(),
-            clients: HashMap::new(),
-            sign_ins: HashMap::new(),
-            subscribers: HashSet::new(),
-            key_cancels: HashMap::new(),
-            last_use: Instant::now(),
-            ssh,
-            ssh_status,
-            prompts: HashMap::new(),
-            next_prompt: 1,
-            pids: HashMap::new(),
-            vouched: HashSet::new(),
-            typed_password: HashSet::new(),
-            sign_in_devices: SignInDevices::default(),
-            device_logins: HashMap::new(),
-            cli_allowed: HashSet::new(),
-            cli_mode: AskMode::Always,
-            export_verified: HashMap::new(),
-            apps: apps.clone(),
-        };
-        for profile in store.profiles() {
-            let (worker_id, worker) = dispatcher.spawn_worker(Some(profile.clone()));
-            dispatcher.accounts.push(AccountEntry {
-                profile,
-                worker,
-                worker_id,
-                known: Known::default(),
-            });
-        }
+        let dispatcher = Dispatcher::new(store, input.clone(), ssh_agent);
+        let apps = dispatcher.app_count.clone();
         let (done, stopped) = channel::<()>();
         std::thread::Builder::new()
             .name("hushjar-daemon".into())
@@ -3108,6 +3187,224 @@ mod tests {
         a.send(Request::Shutdown);
         assert!(matches!(a_rx.recv().unwrap(), Message::Closing));
         assert!(matches!(b_rx.recv().unwrap(), Message::Closing));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A terminal approver connected and caught up (its SSH status came).
+    fn approver(daemon: &Daemon) -> (Client, Receiver<Message>) {
+        let (client, rx) = daemon.connect();
+        assert!(matches!(next(&rx), Message::Welcome { .. }));
+        client.send(Request::SubscribeApprover);
+        assert!(matches!(next(&rx), Message::SshStatus(_)));
+        (client, rx)
+    }
+
+    #[test]
+    fn an_approver_answers_but_is_no_app() {
+        let (store, dir) = store_with_account("every");
+        let daemon = Daemon::start_with(store, false);
+        let (approver, approver_rx) = approver(&daemon);
+        // Not an app: a second app launch would not find a window to show.
+        assert!(!daemon.app_running());
+        let (cli, rx) = daemon.connect();
+        assert!(matches!(
+            next(&rx),
+            Message::Welcome {
+                app_running: false,
+                ..
+            }
+        ));
+
+        // The SSH agent's questions reach it, and it may answer them.
+        let (prompt, answer) = Prompt::new("ssh wants a key");
+        daemon.input.send(Input::Prompt(prompt)).unwrap();
+        let (id, text) = ask_id(&approver_rx);
+        assert_eq!(text, "ssh wants a key");
+        approver.send(Request::Answer { id, allow: true });
+        assert!(answer.recv().unwrap());
+        assert!(matches!(next(&approver_rx), Message::AskDone { id: done } if done == id));
+
+        // So do the command line's.
+        cli.send(get("acc-1"));
+        assert!(matches!(next(&rx), Message::Asking));
+        let (id, text) = ask_id(&approver_rx);
+        assert_eq!(text, "huja wants to read an item (someone@example.invalid)");
+        approver.send(Request::Answer { id, allow: true });
+        assert_eq!(denied(next(&rx)), "The account is locked");
+        assert!(matches!(next(&approver_rx), Message::AskDone { .. }));
+
+        // A request to show the app's window does not reach it; the
+        // settings change after it does.
+        cli.send(Request::Show);
+        cli.send(Request::ChangeSetting(Setting::LockAfter(0)));
+        assert!(matches!(next(&rx), Message::SettingsChanged));
+        assert!(matches!(next(&approver_rx), Message::SettingsChanged));
+        drop(cli);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn an_approver_gets_no_vaults() {
+        let (store, dir) = store_with_account("always");
+        let daemon = Daemon::start_with(store, false);
+        let (app, app_rx) = daemon.connect();
+        app.send(Request::Subscribe);
+        assert!(matches!(next(&app_rx), Message::Welcome { .. }));
+        let (_approver, approver_rx) = approver(&daemon);
+        let mut vault = Vault::default();
+        vault.items.push(Item::new(ItemKind::Login, None, None));
+        daemon
+            .input
+            .send(Input::Worker {
+                worker: 0,
+                origin: None,
+                event: Event::Unlocked {
+                    vault,
+                    synced_at: None,
+                },
+            })
+            .unwrap();
+        let unlocked = |rx: &Receiver<Message>| loop {
+            if let Message::Event {
+                event: Event::Unlocked { vault, .. },
+                ..
+            } = rx.recv_timeout(Duration::from_secs(5)).unwrap()
+            {
+                return vault.items.len();
+            }
+        };
+        assert_eq!(unlocked(&app_rx), 1);
+        assert_eq!(unlocked(&approver_rx), 0);
+        // Nor when it catches up with an account unlocked before.
+        let (late, late_rx) = daemon.connect();
+        late.send(Request::SubscribeApprover);
+        assert_eq!(unlocked(&late_rx), 0);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn an_approver_is_held_to_the_command_line_rules() {
+        let (store, dir) = store_with_account("every");
+        let daemon = Daemon::start_with(store.clone(), false);
+        let (approver, rx) = approver(&daemon);
+        // Alone, it cannot agree to its own requests: they are turned down
+        // as they are without the app.
+        approver.send(Request::ChangeSetting(Setting::CliAsk(AskMode::Always)));
+        assert_eq!(denied(next(&rx)), CLI_SETTING_NO_APP);
+        approver.send(get("acc-1"));
+        assert_eq!(denied(next(&rx)), CLI_NO_APP);
+        assert_eq!(cli_ask(&store), AskMode::EveryTime);
+
+        // With the app, the app is asked and the approver is not.
+        let (app, app_rx) = daemon.connect();
+        app.send(Request::Subscribe);
+        approver.send(Request::ChangeSetting(Setting::CliAsk(AskMode::Always)));
+        assert!(matches!(next(&rx), Message::Asking));
+        let (id, _) = ask_id(&app_rx);
+        // Its own answer does not count.
+        approver.send(Request::Answer { id, allow: true });
+        app.send(Request::Answer { id, allow: false });
+        loop {
+            match next(&rx) {
+                Message::AskDone { .. } => continue,
+                Message::Ask { .. } => panic!("the approver was asked about its own request"),
+                message => {
+                    assert_eq!(denied(message), CLI_REFUSED);
+                    break;
+                }
+            }
+        }
+        assert_eq!(cli_ask(&store), AskMode::EveryTime);
+
+        // A master password typed into it vouches, as for huja unlock.
+        approver.command(
+            "acc-1",
+            Command::Unlock {
+                password: Zeroizing::new("typed".into()),
+            },
+        );
+        daemon
+            .input
+            .send(Input::Worker {
+                worker: 0,
+                origin: Some(id_of(&approver)),
+                event: Event::Unlocked {
+                    vault: Vault::default(),
+                    synced_at: None,
+                },
+            })
+            .unwrap();
+        approver.send(Request::ChangeSetting(Setting::CliAsk(AskMode::Always)));
+        assert!(matches!(next(&rx), Message::SettingsChanged));
+        assert_eq!(cli_ask(&store), AskMode::Always);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn the_last_answerer_leaving_refuses_the_questions() {
+        let (store, dir) = store_with_account("every");
+        let daemon = Daemon::start_with(store, false);
+        let (app, app_rx) = daemon.connect();
+        app.send(Request::Subscribe);
+        let (approver_a, rx_a) = approver(&daemon);
+        let (prompt, answer) = Prompt::new("ssh wants a key");
+        daemon.input.send(Input::Prompt(prompt)).unwrap();
+        let (id, _) = ask_id(&rx_a);
+        // The app is still there to answer.
+        drop(approver_a);
+        drop(rx_a);
+        let (other_id, _) = ask_id(&app_rx);
+        assert_eq!(other_id, id);
+        app.send(Request::Answer { id, allow: true });
+        assert!(answer.recv().unwrap());
+
+        // With only an approver, its leaving refuses what waits.
+        drop(app);
+        drop(app_rx);
+        let (approver_b, rx_b) = approver(&daemon);
+        let (prompt, answer) = Prompt::new("again");
+        daemon.input.send(Input::Prompt(prompt)).unwrap();
+        ask_id(&rx_b);
+        drop(approver_b);
+        assert!(!answer.recv().unwrap());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn the_idle_lock_ignores_approvers() {
+        let (store, dir) = store_with_account("always");
+        let (input, inputs) = channel();
+        let mut dispatcher = Dispatcher::new(store, input, false);
+        let locked = |inputs: &Receiver<Input>, wait: Duration| {
+            let deadline = Instant::now() + wait;
+            while let Ok(input) =
+                inputs.recv_timeout(deadline.saturating_duration_since(Instant::now()))
+            {
+                if let Input::Worker {
+                    event: Event::Locked,
+                    ..
+                } = input
+                {
+                    return true;
+                }
+            }
+            false
+        };
+        let (outbox, _approver_rx) = channel();
+        dispatcher.connect(7, outbox, None);
+        dispatcher.handle(7, Request::SubscribeApprover);
+        dispatcher.accounts[0].known.vault = Some(Vault::default());
+        dispatcher.last_use = Instant::now() - Duration::from_secs(3600);
+        dispatcher.lock_when_idle();
+        assert!(locked(&inputs, Duration::from_secs(5)));
+
+        // An app holds it off: the app locks.
+        let (outbox, _app_rx) = channel();
+        dispatcher.connect(8, outbox, None);
+        dispatcher.handle(8, Request::Subscribe);
+        dispatcher.last_use = Instant::now() - Duration::from_secs(3600);
+        dispatcher.lock_when_idle();
+        assert!(!locked(&inputs, Duration::from_millis(500)));
         let _ = std::fs::remove_dir_all(dir);
     }
 }
