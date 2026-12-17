@@ -35,7 +35,7 @@ they never ask.
   `huja configure` when it is open in a terminal. `huja` prints
   `huja: waiting for your OK in Hushjar's window or huja configure` on
   standard error and waits up to about 75 seconds. A refusal fails with
-  `huja: not allowed in Hushjar's window`. Accounts unlocked or signed in
+  `huja: not allowed when asked`. Accounts unlocked or signed in
   with their master password in `huja` never ask; a PIN does not count.
 - **Settings that loosen protection always ask** (see Settings below),
   unless every unlocked account was unlocked with `huja unlock`.

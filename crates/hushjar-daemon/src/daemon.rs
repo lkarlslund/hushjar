@@ -596,12 +596,13 @@ fn idle_limit(store: &Store) -> Option<Duration> {
 }
 
 const CLI_OFF: &str = "Command-line access is turned off in Hushjar's settings";
-const CLI_NO_APP: &str = "this needs your OK in Hushjar's window, which isn't open; \
-     run huja unlock to use the account without asking";
-const CLI_REFUSED: &str = "not allowed in Hushjar's window";
-const CLI_UNANSWERED: &str = "no answer in Hushjar's window";
-const CLI_SETTING_NO_APP: &str = "this setting needs your OK in Hushjar's window, which isn't \
-     open, or the master password typed into huja unlock (after huja lock)";
+const CLI_NO_APP: &str = "this needs your OK in Hushjar's window or huja configure, and \
+     neither is open; run huja unlock to use the account without asking";
+const CLI_REFUSED: &str = "not allowed when asked";
+const CLI_UNANSWERED: &str = "nobody answered in time";
+const CLI_SETTING_NO_APP: &str = "this setting needs your OK in Hushjar's window or huja \
+     configure, and neither is open, or the master password typed into huja unlock (after \
+     huja lock)";
 
 /// When the command line must ask the app before it reads or changes an
 /// item (default: never).
