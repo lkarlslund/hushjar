@@ -52,7 +52,7 @@ pub fn draw(frame: &mut Frame, app: &App, now: Instant) {
     let [top, body, note, keys] = Layout::vertical([
         Constraint::Length(1),
         Constraint::Min(3),
-        Constraint::Length(1),
+        Constraint::Length(2),
         Constraint::Length(1),
     ])
     .areas(frame.area());
@@ -63,7 +63,10 @@ pub fn draw(frame: &mut Frame, app: &App, now: Instant) {
     }
     if let Some(n) = &app.note {
         let style = if n.error { ERROR } else { Style::new() };
-        frame.render_widget(Paragraph::new(Span::styled(n.text.as_str(), style)), note);
+        frame.render_widget(
+            Paragraph::new(Span::styled(n.text.as_str(), style)).wrap(Wrap { trim: true }),
+            note,
+        );
     }
     frame.render_widget(Paragraph::new(Span::styled(help(app), DIM)), keys);
     if app.ssh_wait.is_some() && app.dialog.is_none() {
@@ -72,17 +75,13 @@ pub fn draw(frame: &mut Frame, app: &App, now: Instant) {
     match &app.dialog {
         Some(Dialog::Password(p)) => draw_password(frame, app, p),
         Some(Dialog::Confirm { text, .. }) => {
-            let lines = vec![
-                Line::raw(text.as_str()),
-                Line::raw(""),
-                Line::raw("y yes   n no"),
-            ];
-            let inner = popup(frame, 60, &lines, "Are you sure?");
-            frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), inner);
+            let lines = vec![Line::raw(text.as_str()), Line::raw("")];
+            let footer = Line::raw("y yes   n no");
+            boxed(frame, 60, "Are you sure?", lines, Some(footer));
         }
         Some(Dialog::Choice(choice)) => {
             let height = choice.options.len() as u16 + 2;
-            let inner = popup_sized(frame, 50, height, &choice.title);
+            let inner = popup_sized(frame, 64, height, &choice.title);
             let items: Vec<ListItem> = choice
                 .options
                 .iter()
@@ -112,19 +111,18 @@ pub fn draw(frame: &mut Frame, app: &App, now: Instant) {
             );
         }
         lines.push(Line::raw(""));
-        lines.push(Line::from(vec![
+        let footer = Line::from(vec![
             Span::raw(format!("{left} s left   ")),
             Span::styled("a", BOLD),
             Span::raw(" allow   "),
             Span::styled("d", BOLD),
             Span::raw(" deny"),
-        ]));
+        ]);
         let title = match app.asks.len() {
             1 => "Approval needed".to_string(),
             n => format!("Approval needed (1 of {n})"),
         };
-        let inner = popup(frame, 72, &lines, &title);
-        frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), inner);
+        boxed(frame, 76, &title, lines, Some(footer));
     }
 }
 
@@ -273,11 +271,8 @@ fn draw_ssh_wait(frame: &mut Frame, app: &App, now: Instant) {
         });
     }
     lines.push(Line::raw(""));
-    lines.push(Line::raw(format!(
-        "{left} s left   Enter unlock   Esc refuse"
-    )));
-    let inner = popup(frame, 72, &lines, "SSH is waiting for a key");
-    frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), inner);
+    let footer = Line::raw(format!("{left} s left   Enter unlock   Esc refuse"));
+    boxed(frame, 76, "SSH is waiting for a key", lines, Some(footer));
 }
 
 /// Dots for a secret, never the secret.
@@ -304,7 +299,7 @@ fn draw_password(frame: &mut Frame, app: &App, p: &PasswordDialog) {
     let mut lines = Vec::new();
     if p.verify {
         lines.push(Line::raw(
-            "Typing it here lets huja change settings for this account without asking.",
+            "Typed here, it lets huja use this account and change settings without asking, until it locks.",
         ));
         lines.push(Line::raw(""));
     }
@@ -318,8 +313,7 @@ fn draw_password(frame: &mut Frame, app: &App, p: &PasswordDialog) {
     if let Some(error) = &p.error {
         lines.push(Line::styled(error.as_str(), ERROR));
     }
-    let inner = popup(frame, 64, &lines, &title);
-    frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), inner);
+    boxed(frame, 64, &title, lines, None);
 }
 
 fn draw_sign_in(frame: &mut Frame, flow: &SignIn) {
@@ -364,12 +358,6 @@ fn draw_sign_in(frame: &mut Frame, flow: &SignIn) {
                         focused,
                     ),
                 });
-            }
-            if !flow.saved {
-                lines.push(Line::styled(
-                    "  Server: bitwarden.com, bitwarden.eu or your server's address",
-                    DIM,
-                ));
             }
         }
         Step::Working(what) => lines.push(Line::raw(*what)),
@@ -422,21 +410,55 @@ fn draw_sign_in(frame: &mut Frame, flow: &SignIn) {
     } else {
         "Sign in to an account".to_string()
     };
-    let inner = popup(frame, 76, &lines, &title);
-    frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), inner);
+    boxed(frame, 76, &title, lines, None);
 }
 
-/// A bordered box in the middle, cleared, tall enough for `lines` wrapped
-/// at its width. Returns the space inside.
-fn popup(frame: &mut Frame, width: u16, lines: &[Line], title: &str) -> Rect {
+/// How many rows `text` takes wrapped at word boundaries to `width`, as
+/// the paragraph wraps it (closely enough).
+fn wrapped_height(text: &str, width: usize) -> usize {
+    let width = width.max(1);
+    let mut rows = 1;
+    let mut used = 0;
+    for word in text.split(' ') {
+        let mut len = word.chars().count();
+        let gap = usize::from(used > 0);
+        if used + gap + len <= width {
+            used += gap + len;
+            continue;
+        }
+        if used > 0 {
+            rows += 1;
+        }
+        while len > width {
+            rows += 1;
+            len -= width;
+        }
+        used = len;
+    }
+    rows
+}
+
+/// A bordered box in the middle, cleared, tall enough for `body` wrapped
+/// at its width, with `footer` on its last row so it stays in sight.
+fn boxed(frame: &mut Frame, width: u16, title: &str, body: Vec<Line>, footer: Option<Line>) {
     let area = frame.area();
     let width = width.min(area.width.saturating_sub(2)).max(10);
-    let inside = width.saturating_sub(2).max(1) as usize;
-    let height: usize = lines
+    let inside = width.saturating_sub(2) as usize;
+    let rows: usize = body
         .iter()
-        .map(|l| l.width().max(1).div_ceil(inside))
+        .map(|l| {
+            let text: String = l.spans.iter().map(|s| s.content.as_ref()).collect();
+            wrapped_height(&text, inside)
+        })
         .sum();
-    popup_sized(frame, width, height as u16 + 2, title)
+    let footer_rows = u16::from(footer.is_some());
+    let inner = popup_sized(frame, width, rows as u16 + footer_rows + 2, title);
+    let [top, bottom] =
+        Layout::vertical([Constraint::Min(0), Constraint::Length(footer_rows)]).areas(inner);
+    frame.render_widget(Paragraph::new(body).wrap(Wrap { trim: false }), top);
+    if let Some(footer) = footer {
+        frame.render_widget(Paragraph::new(footer), bottom);
+    }
 }
 
 fn popup_sized(frame: &mut Frame, width: u16, height: u16, title: &str) -> Rect {
@@ -461,6 +483,14 @@ fn popup_sized(frame: &mut Frame, width: u16, height: u16, title: &str) -> Rect 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn wrapping_is_counted_by_words() {
+        assert_eq!(wrapped_height("", 10), 1);
+        assert_eq!(wrapped_height("one two", 10), 1);
+        assert_eq!(wrapped_height("one two three", 10), 2);
+        assert_eq!(wrapped_height("abcdefghijklmnopqrstuvwxy", 10), 3);
+    }
     use hushjar_daemon::daemon::Message;
     use ratatui::Terminal;
     use ratatui::backend::TestBackend;

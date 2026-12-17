@@ -1,7 +1,8 @@
 # huja: the command line
 
 `huja` reads and changes the items of Hushjar's unlocked accounts, and adds
-and signs in the accounts themselves. It is made for scripts and agents:
+and signs in the accounts themselves. It is made for scripts and agents
+(all but `huja configure`, a full-screen terminal UI for people):
 every command takes all it needs from its arguments and standard input,
 prints its result on standard output and its errors on standard error, and
 never opens an editor. It asks questions only on a terminal, and only for
@@ -22,15 +23,18 @@ they never ask.
 - **Secrets go to standard output only.** `get` prints just the value with
   a line break, so `$(huja get …)` gives the password. A Send's link holds
   its key: treat it as a secret.
+- **Never run `huja configure`.** It is for people at a terminal and
+  refuses to start without one.
 - **The app may ask.** When "Ask before huja uses an item" is on, `get`,
   `code`, `history`, every command that changes items or folders
   (`add`, `edit`, `remove`, `restore`, `purge`, `archive`, `unarchive`,
   `move`, `collections` with `--collection`, `folder`), the attachment
   commands, `import`, `send add|edit|remove|link` and the account changes
   `logout`, `remove-account`, `pin set`, `pin remove`, `approve-login` and
-  `deny-login` wait for the user's OK in Hushjar's window. `huja` prints
-  `huja: waiting for your OK in Hushjar's window` on standard error and
-  waits up to about 75 seconds. A refusal fails with
+  `deny-login` wait for the user's OK in Hushjar's window, or in
+  `huja configure` when it is open in a terminal. `huja` prints
+  `huja: waiting for your OK in Hushjar's window or huja configure` on
+  standard error and waits up to about 75 seconds. A refusal fails with
   `huja: not allowed in Hushjar's window`. Accounts unlocked or signed in
   with their master password in `huja` never ask; a PIN does not count.
 - **Settings that loosen protection always ask** (see Settings below),
@@ -106,6 +110,7 @@ name). `--` ends the options: `huja get -- --odd-name`.
 | `ssh-agent [-s\|-c\|-f]` | starts the background service when needed and prints the shell code that sets `SSH_AUTH_SOCK` to its SSH agent: `-s` sh (the default, also picked by `$SHELL`), `-c` csh, `-f` fish. Fails when the agent is switched off. See [SSH agent without the app](#ssh-agent-without-the-app) | `SSH_AUTH_SOCK='…'; export SSH_AUTH_SOCK;` |
 | `stop-agent` | stops the background service, locking everything | nothing |
 | `daemon` | runs the background service in the foreground | nothing |
+| `configure` | a full-screen terminal UI for people, not scripts: see [huja configure](#huja-configure-for-people) | |
 | `usage` | | this guide |
 | `help` | | the short list of commands |
 
@@ -136,7 +141,9 @@ when the agent is switched off (`huja settings` shows `ssh-agent`).
 
 Until an account is unlocked the agent offers no keys (`ssh-add -L` says so
 and exits 1): run `huja unlock`. Without the app nothing can ask you, so
-what asks for approval is refused. A key's mode is "first" (ask once) unless
+what asks for approval is refused, unless `huja configure` is open in a
+terminal: it asks in place of the app, and offers to unlock an account
+when `ssh` finds no keys. A key's mode is "first" (ask once) unless
 changed, so the keys do not sign yet. Choose which keys sign unasked:
 
 ```
@@ -191,6 +198,38 @@ any `huja` command):
   The pipe is also the one of the Windows "OpenSSH Authentication Agent"
   service; stop that service, or set `HUSHJAR_SSH_AGENT_PIPE` for the
   service, if they collide.
+
+### huja configure (for people)
+
+`huja configure` is a full-screen terminal UI, for a person at a terminal
+(over SSH too), not for scripts or agents: it refuses to start unless
+standard input and output are terminals. It shows:
+
+- **Accounts:** each account's email, server and whether it is unlocked.
+  `u` unlocks with the master password (on an unlocked account it checks
+  the password, which vouches for the account as `huja unlock` does), `l`
+  locks, `n` signs in to an account (with two-step login, a new-device code
+  or another device's approval, as `huja login` does), `o` signs out and
+  `x` removes the account, both after a question.
+- **Settings:** the keys of `huja settings`, each chosen from a list: the
+  SSH agent, when SSH keys ask (also each key by name), command-line
+  access, when huja asks, the lock time, and forgetting "first time"
+  approvals. They follow the same rules as `huja settings set`: a change
+  that loosens the protection needs the OK in Hushjar's window, or the
+  master password typed in (`u`), and a refusal is shown as a message.
+- **Approvals:** while it is open it answers in place of the app: when a
+  program wants an SSH key, or `huja` wants an item, a box with the
+  question, the program and the time left comes up over the rest; `a`
+  allows and `d` denies (keys pressed in the first moment after it appears
+  do not count). When `ssh` finds no keys while an account is locked, it
+  offers to unlock one; the waiting `ssh` goes on once its keys are there.
+  It never answers questions about its own requests.
+
+Arrows (or `j`/`k`) move, Tab switches between Accounts and Settings, Enter
+picks, Esc goes back, `q` or Ctrl-C quits; the bottom line lists the keys.
+It is not the app: a background service it started still locks after the
+"Lock after" time, and starting the app while it is open opens the app's
+window.
 
 ### Signing in
 
@@ -397,9 +436,9 @@ The settings the background service uses, as the app's Settings has them.
 | `ssh-key.NEEDLE` | `off` (not offered), `never`, `first`, `every`, or `default` (follow `ssh-ask`); `settings` prints `ssh-key.ITEM-ID` |
 
 A change that loosens the protection (fewer questions, a longer lock time,
-the agent or a key switched on) needs the user's OK in Hushjar's window,
-even when `cli-ask` is `never`, unless every unlocked account was unlocked
-with `huja unlock`. Without the app it fails. Turning `cli-access` off
+the agent or a key switched on) needs the user's OK in Hushjar's window
+(or in `huja configure`), even when `cli-ask` is `never`, unless every
+unlocked account was unlocked with `huja unlock`. Without either it fails. Turning `cli-access` off
 cannot be undone from `huja`.
 
 ### Attachments

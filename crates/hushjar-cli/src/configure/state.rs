@@ -404,7 +404,7 @@ impl App {
             Event::PasswordVerified if dialog_busy => {
                 self.dialog = None;
                 self.info(format!(
-                    "Master password confirmed for {}: its settings changes need no OK now",
+                    "Master password confirmed: huja uses {} without asking until it locks",
                     self.email(&account)
                 ));
             }
