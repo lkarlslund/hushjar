@@ -105,6 +105,7 @@ pub fn run(ctx: &Ctx, cmd: &Cmd, out: &mut impl Write) -> Result<(), Error> {
         Cmd::Lock => lock(ctx),
         Cmd::Sync => sync(ctx),
         Cmd::StopAgent => stop(ctx),
+        Cmd::Configure => crate::configure::run(ctx),
         Cmd::SshAgent { shell } => crate::ssh_agent::run(ctx, *shell, out),
         Cmd::List { fields, archived } => {
             let (conn, open) = reading(ctx)?;

@@ -15,6 +15,10 @@ path = "src/main.rs"
 [dependencies]
 hushjar-core.workspace = true
 hushjar-daemon.workspace = true
+# `huja configure`, the terminal UI: no graphics libraries. ratatui's
+# crossterm backend must use this crossterm.
+crossterm = "0.29.0"
+ratatui = { version = "0.30.2", default-features = false, features = ["crossterm_0_29"] }
 # Reads the master password from the terminal without echo.
 rpassword = "7.5.5"
 serde_json = "1.0.154"
