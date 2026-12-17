@@ -62,7 +62,7 @@ fn wait_for_socket(path: &Path) -> Result<(), Error> {
         if Instant::now() >= deadline {
             return Err(Error::msg(format!(
                 "the daemon runs but its SSH agent does not listen on {}; \
-                 see huja status in the app's SSH agent settings",
+                 another SSH agent may hold that path",
                 path.display()
             )));
         }
