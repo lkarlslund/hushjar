@@ -68,7 +68,12 @@ pub fn open_store(root: PathBuf) -> std::io::Result<Arc<Store>> {
 pub fn run_daemon() -> Result<(), Error> {
     let (root, socket) = locate()?;
     match Conn::open_replacing(&socket, Replace::Headless) {
-        Ok(_) => return Err(Error::msg("a Hushjar daemon is already running")),
+        // Not a failure: a service manager may start this beside a daemon
+        // that `huja` or the app started, and must not restart it for that.
+        Ok(_) => {
+            eprintln!("huja: a Hushjar daemon is already running");
+            return Ok(());
+        }
         Err(e) if e.is_other_version() => return Err(e),
         Err(_) => {}
     }

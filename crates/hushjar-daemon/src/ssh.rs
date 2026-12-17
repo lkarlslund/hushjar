@@ -217,6 +217,12 @@ pub fn key_settings(settings: &serde_json::Value) -> HashMap<String, (bool, AskM
     out
 }
 
+/// Where the daemon's SSH agent listens: the Unix socket, or on Windows the
+/// named pipe. `None` when this system has no place for it.
+pub fn agent_socket_path() -> Option<std::path::PathBuf> {
+    hushjar_agent::default_socket_path()
+}
+
 /// The ID of an SSH key in the settings and the agent.
 pub fn key_id(account: &str, item: &str) -> String {
     format!("{account}/{item}")
@@ -326,8 +332,7 @@ impl Host {
 }
 
 fn start_agent(bridge: &Arc<Bridge>) -> Result<hushjar_agent::Agent, String> {
-    let path = hushjar_agent::default_socket_path()
-        .ok_or("no SSH agent socket is available on this system")?;
+    let path = agent_socket_path().ok_or("no SSH agent socket is available on this system")?;
     hushjar_agent::Agent::start(&path, bridge.clone(), bridge.clone()).map_err(|e| e.to_string())
 }
 

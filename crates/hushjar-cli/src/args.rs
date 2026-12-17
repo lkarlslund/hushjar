@@ -86,6 +86,10 @@ pub enum Cmd {
     Lock,
     Sync,
     StopAgent,
+    /// Prints the shell code that points `SSH_AUTH_SOCK` at the agent.
+    SshAgent {
+        shell: Option<crate::ssh_agent::Shell>,
+    },
     List {
         fields: Vec<Field>,
         /// The archived items instead of the others.
@@ -246,6 +250,8 @@ Commands:
                               change a Send and print its link
   send remove SEND            delete a Send
   send link SEND              print a Send's link
+  ssh-agent [-s | -c | -f]    print shell code that sets SSH_AUTH_SOCK (sh, csh or fish);
+                              use eval \"$(huja ssh-agent)\"
   stop-agent                  stop the Hushjar daemon
   daemon                      run the daemon in the foreground
   help, --help                show this text
@@ -345,6 +351,11 @@ fn spec(command: &str) -> Option<Spec> {
     Some(match command {
         "help" | "usage" | "version" | "daemon" | "status" | "unlocked" | "lock" | "sync"
         | "stop-agent" => plain((0, 0)),
+        "ssh-agent" => Spec {
+            values: none,
+            flags: &["sh", "csh", "fish"],
+            args: (0, 0),
+        },
         "list" => Spec {
             values: &["fields"],
             flags: &["archived"],
@@ -586,6 +597,22 @@ pub fn parse(tokens: &[String]) -> Result<Args, Error> {
             cmd: Cmd::Help,
         });
     }
+    // ssh-agent's own short options, as `ssh-agent -s` and `-c` have them.
+    let short: Vec<String>;
+    let rest = if command == "ssh-agent" {
+        short = rest
+            .iter()
+            .map(|t| match t.as_str() {
+                "-s" => "--sh".to_string(),
+                "-c" => "--csh".to_string(),
+                "-f" => "--fish".to_string(),
+                other => other.to_string(),
+            })
+            .collect();
+        &short[..]
+    } else {
+        rest
+    };
     let p = parse_options(&command, &spec, rest, &mut account)?;
     let fields = |default: Field| -> Result<Vec<Field>, Error> {
         match p.value("fields") {
@@ -608,6 +635,22 @@ pub fn parse(tokens: &[String]) -> Result<Args, Error> {
         "lock" => Cmd::Lock,
         "sync" => Cmd::Sync,
         "stop-agent" => Cmd::StopAgent,
+        "ssh-agent" => {
+            let chosen: Vec<_> = [
+                (p.flag("sh"), crate::ssh_agent::Shell::Sh),
+                (p.flag("csh"), crate::ssh_agent::Shell::Csh),
+                (p.flag("fish"), crate::ssh_agent::Shell::Fish),
+            ]
+            .into_iter()
+            .filter(|(on, _)| *on)
+            .collect();
+            if chosen.len() > 1 {
+                return Err(Error::msg("ssh-agent takes only one of -s, -c and -f"));
+            }
+            Cmd::SshAgent {
+                shell: chosen.first().map(|(_, shell)| *shell),
+            }
+        }
         "list" => Cmd::List {
             fields: fields(Field::Name)?,
             archived: p.flag("archived"),
@@ -1098,6 +1141,15 @@ mod tests {
         assert!(matches!(cmd("totp x"), Cmd::Code { .. }));
         assert_eq!(cmd("stop-agent"), Cmd::StopAgent);
         assert_eq!(cmd("stop"), Cmd::StopAgent);
+        assert_eq!(cmd("ssh-agent"), Cmd::SshAgent { shell: None });
+        assert_eq!(
+            cmd("ssh-agent -c"),
+            Cmd::SshAgent {
+                shell: Some(crate::ssh_agent::Shell::Csh)
+            }
+        );
+        assert!(args("ssh-agent -c -f").is_err());
+        assert!(args("ssh-agent -x").is_err());
         assert!(args("frobnicate").is_err());
         assert!(args("-x list").is_err());
         assert!(args("status extra").is_err());

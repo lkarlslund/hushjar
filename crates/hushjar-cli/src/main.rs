@@ -13,6 +13,7 @@ mod matching;
 mod organize;
 mod output;
 mod settings;
+mod ssh_agent;
 
 use std::io::{ErrorKind, IsTerminal, Write};
 use std::process::ExitCode;

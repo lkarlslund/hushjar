@@ -92,6 +92,15 @@ settings. `huja export` takes the master password on standard input, as the
 app asks for it before exporting. `huja help` lists every command, and
 [docs/cli.md](docs/cli.md) describes them for scripts and agents.
 
+The SSH agent works without the app too. `eval "$(huja ssh-agent)"` in your
+shell's startup file points `ssh` at it (starting the background service if
+needed), and the `huja` packages ship a systemd user unit
+(`systemctl --user enable --now huja.service`) and, for macOS, a launchd
+agent to have it running from login; see
+[SSH agent without the app](docs/cli.md#ssh-agent-without-the-app). Keys
+that ask for approval are refused when no app can ask: set them to `never`
+with `huja settings set ssh-key.NAME never`.
+
 ## Install
 
 Builds are published on the [releases page](https://github.com/lkarlslund/hushjar/releases/latest)

@@ -46,7 +46,7 @@ Ubuntu they are separate packages and the app depends on `huja`.
   `scripts/package-linux.sh` builds a release and writes
   `dist/hushjar-<version>-linux-<arch>.tar.gz` and
   `dist/huja-<version>-linux-<arch>.tar.gz` (amd64 or arm64), laid out as a
-  prefix.
+  prefix; the huja one also holds `huja.service` as an example.
 - **Ubuntu packages:** `scripts/package-deb.sh`, run on the Ubuntu release
   the package is for, writes `dist/hushjar-<version>-ubuntu<release>-<arch>.deb`
   and `dist/huja-<version>-ubuntu<release>-<arch>.deb` with cargo-deb
@@ -54,7 +54,9 @@ Ubuntu they are separate packages and the app depends on `huja`.
   `crates/hushjar` and `crates/hushjar-cli`). Releases carry packages for
   24.04 and 26.04 on amd64 and arm64. Install with
   `sudo apt install ./hushjar-….deb ./huja-….deb`, which also installs the
-  polkit action for unlocking with system authentication.
+  polkit action for unlocking with system authentication. The huja
+  package also installs the systemd user unit
+  `packaging/systemd/huja.service` (the Arch `huja` package does too).
 - **Arch Linux:** `scripts/package-arch.sh` packs the committed tree and runs
   makepkg on `packaging/arch/PKGBUILD` (a split package), writing
   `dist/hushjar-<version>-1-<arch>.pkg.tar.zst` and
@@ -68,7 +70,8 @@ Ubuntu they are separate packages and the app depends on `huja`.
   version are embedded in `hushjar.exe` by the build.
 - **macOS:** needs the Xcode command line tools. `scripts/package-macos.sh`
   writes `dist/hushjar-<version>-macos-<arch>.zip` containing `Hushjar.app`
-  and `dist/huja-<version>-macos-<arch>.zip`, signed ad hoc only
+  and `dist/huja-<version>-macos-<arch>.zip` (with the launchd agent
+  `packaging/macos/io.github.lkarlslund.huja.plist`), signed ad hoc only
   (Gatekeeper asks on first launch).
 - **Android:** needs the Rust targets (`rustup target add aarch64-linux-android
   x86_64-linux-android`), an Android SDK with a platform and build tools, the
