@@ -71,12 +71,74 @@ const STEPS: &[Step] = &[
         },
         800,
     ),
+    // A clone is a new item too, so it offers the owner.
+    (
+        "04b-clone",
+        |w| {
+            w.invoke_cancel();
+            w.global::<crate::ItemExtras>()
+                .invoke_menu_picked("clone".into());
+        },
+        800,
+    ),
     (
         "05-tree",
         |w| {
             w.invoke_cancel();
             w.set_filter_text("".into());
             w.invoke_filter_edited("".into());
+        },
+        800,
+    ),
+    // A new item from a folder, given to an organisation: its collections
+    // show, and saving with none ticked is refused in the editor. With the
+    // demo account's organisation (see docs/development.md).
+    (
+        "05b-new-owner",
+        |w| {
+            click_row(w, "Work");
+            w.invoke_new_item();
+            w.invoke_edit_name("Shared login".into());
+            w.global::<crate::ItemExtras>().invoke_pick_owner(1);
+        },
+        800,
+    ),
+    ("05c-new-owner-refused", |w| w.invoke_save(), 800),
+    (
+        "05d-new-owner-ticked",
+        |w| {
+            let extras = w.global::<crate::ItemExtras>();
+            extras.invoke_toggle_owner_collection(0, true);
+            extras.invoke_toggle_owner_collection(1, true);
+        },
+        800,
+    ),
+    (
+        "05e-new-owner-compact",
+        |w| {
+            w.window().set_size(slint::LogicalSize::new(400.0, 800.0));
+            w.set_details_open(true);
+        },
+        1000,
+    ),
+    // Saved (into the test account), then found under its collections.
+    (
+        "05f-new-owner-saved",
+        |w| {
+            w.window().set_size(slint::LogicalSize::new(1180.0, 740.0));
+            w.set_details_open(false);
+            w.invoke_save();
+        },
+        3000,
+    ),
+    (
+        "05g-new-owner-collections",
+        |w| {
+            w.invoke_group_by_picked(1);
+            for label in ["Honeycomb Ltd", "Engineering", "Engineering/Backend"] {
+                toggle_row(w, label);
+            }
+            click_row(w, "Shared login");
         },
         800,
     ),
@@ -175,6 +237,22 @@ const STEPS: &[Step] = &[
         500,
     ),
 ];
+
+/// Clicks the first tree row with this label.
+fn click_row(w: &AppWindow, label: &str) {
+    use slint::Model;
+    if let Some(row) = w.get_rows().iter().find(|r| r.label == label) {
+        w.invoke_row_clicked(row.key);
+    }
+}
+
+/// Opens or closes the first tree row with this label.
+fn toggle_row(w: &AppWindow, label: &str) {
+    use slint::Model;
+    if let Some(row) = w.get_rows().iter().find(|r| r.label == label) {
+        w.invoke_row_toggled(row.key);
+    }
+}
 
 /// Opens or closes the item's "more" menu.
 fn bump_menu(w: &AppWindow, open: bool) {

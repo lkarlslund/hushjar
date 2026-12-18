@@ -94,6 +94,8 @@ pub(super) fn sync_draft_sections(win: &AppWindow, st: &Shared) {
 pub(super) fn save(win: &AppWindow, st: &Shared) {
     let message = {
         let mut state = st.borrow_mut();
+        // An organisation item needs a collection; the editor marks it.
+        let incomplete_owner = refuse_incomplete_owner(&mut state);
         let Some(draft) = state.draft.as_mut() else {
             return;
         };
@@ -105,6 +107,8 @@ pub(super) fn save(win: &AppWindow, st: &Shared) {
             None
         } else if draft.item.name.trim().is_empty() {
             Some("Give the item a name first")
+        } else if incomplete_owner {
+            None
         } else {
             let mut core = model::apply(&draft.item, &draft.core);
             if draft.is_new {
@@ -249,11 +253,10 @@ pub(super) fn new_item(win: &AppWindow, st: &Shared) -> bool {
         let row = selected.filter(|r| r.account == account);
         let folder = row.as_ref().and_then(|r| r.folder.clone());
         // In a collection, create the item in that collection's organisation.
-        let collection = row.as_ref().and_then(|r| {
-            r.key
-                .split_once("/c/")
-                .map(|(_, id)| id.split('/').next().unwrap_or(id).to_string())
-        });
+        let collection = row
+            .as_ref()
+            .and_then(|r| owner::row_collection(&r.key))
+            .map(str::to_string);
         let organization = collection.as_ref().and_then(|c| {
             s.accounts[account]
                 .vault
@@ -302,6 +305,7 @@ pub(super) fn new_item(win: &AppWindow, st: &Shared) -> bool {
             saving: false,
         });
         s.shown = Shown::Item { account, id };
+        settle_draft_owner(&mut s);
     }
     win.set_type_index(0);
     render(win, st);

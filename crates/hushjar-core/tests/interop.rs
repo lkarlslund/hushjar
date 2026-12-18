@@ -433,7 +433,7 @@ fn seed_demo_account() {
     // the vault empty.
     let tag = std::env::var("HUSHJAR_SEED_TAG").unwrap_or_else(|_| "demo".into());
     let email = unique_email(&tag);
-    register(
+    let user_key = register(
         &base,
         &email,
         password,
@@ -441,16 +441,30 @@ fn seed_demo_account() {
             iterations: 600_000,
         },
     );
+    let sign_in = |store: &Store| {
+        Session::sign_in(
+            store,
+            Server::parse(&base).unwrap(),
+            &email,
+            password,
+            None,
+            None,
+        )
+        .unwrap()
+    };
+    // An RSA key pair, as every real account has, so the account can own an
+    // organisation. It is set up from a throwaway sign-in, so the seeded
+    // folder gets one account that has the key from the start.
+    let scratch =
+        std::env::temp_dir().join(format!("hushjar-seed-{}", uuid::Uuid::new_v4().simple()));
+    let private = demo_org::key_pair(
+        &base,
+        &mut sign_in(&Store::open(scratch.clone()).unwrap()),
+        &user_key,
+    );
+    let _ = std::fs::remove_dir_all(&scratch);
     let store = Store::open(dir.into()).unwrap();
-    let mut session = Session::sign_in(
-        &store,
-        Server::parse(&base).unwrap(),
-        &email,
-        password,
-        None,
-        None,
-    )
-    .unwrap();
+    let mut session = sign_in(&store);
     if std::env::var_os("HUSHJAR_SEED_EMPTY").is_some() {
         println!("DEMO {email} / {password}");
         return;
@@ -589,7 +603,127 @@ fn seed_demo_account() {
         session.save(&store, item).unwrap();
     }
     session.sync(&store).unwrap();
+
+    // An organisation with collections, one nested, and a few items in it.
+    let (org, collections) = demo_org::organisation(
+        &base,
+        &mut session,
+        &private,
+        "Honeycomb Ltd",
+        &["Shared", "Engineering", "Engineering/Backend"],
+    );
+    session.sync(&store).unwrap();
+    let in_org = |kind: ItemKind, name: &str, collection: &str| {
+        let mut item = Item::new(kind, Some(org.clone()), None);
+        item.name = name.into();
+        item.collection_ids = vec![collection.to_string()];
+        item
+    };
+    let mut office = in_org(ItemKind::SecureNote, "Office Wi-Fi", &collections[0]);
+    office.notes = "Network: Honeycomb-Office\nPassword: buzz-buzz-2026".into();
+    let mut staging = in_org(ItemKind::Login, "Staging database", &collections[2]);
+    staging.login.username = "app".into();
+    staging.login.password = "staging-not-secret-81".into();
+    staging.login.uris = vec![Uri {
+        uri: "postgres://staging.example.invalid".into(),
+        match_type: None,
+    }];
+    let mut ci = in_org(ItemKind::Login, "CI service", &collections[1]);
+    ci.login.username = "ci-bot".into();
+    ci.login.password = "pipelines-all-the-way-down".into();
+    for item in [office, staging, ci] {
+        session.save(&store, &item).unwrap();
+    }
+    session.sync(&store).unwrap();
     println!("DEMO {email} / {password}");
+}
+
+/// What the demo account needs to own an organisation with a real key.
+mod demo_org {
+    use super::*;
+    use base64::Engine;
+    use base64::engine::general_purpose::STANDARD as B64;
+    use hushjar_core::session::Session;
+    use rsa::Generate;
+    use rsa::pkcs8::{EncodePrivateKey, EncodePublicKey};
+
+    fn post(base: &str, session: &mut Session, path: &str, body: Value) -> Value {
+        let token = session.access_token().unwrap();
+        let mut response = ureq::post(format!("{base}/api{path}"))
+            .header("Authorization", &format!("Bearer {}", token.as_str()))
+            .send_json(&body)
+            .unwrap_or_else(|e| panic!("POST {path}: {e}"));
+        let text = response.body_mut().read_to_string().unwrap();
+        serde_json::from_str(&text).unwrap_or(Value::Null)
+    }
+
+    /// Gives the account an RSA key pair and returns its public half.
+    pub fn key_pair(base: &str, session: &mut Session, user_key: &SymmetricKey) -> rsa::PublicKey {
+        let private = rsa::PrivateKey::generate();
+        let der = private.to_pkcs8_der().unwrap();
+        let public = private.to_public_key().to_public_key_der().unwrap();
+        post(
+            base,
+            session,
+            "/accounts/keys",
+            json!({
+                "publicKey": B64.encode(public.as_bytes()),
+                "encryptedPrivateKey": user_key.encrypt(der.as_bytes()).to_string(),
+            }),
+        );
+        private.to_public_key()
+    }
+
+    /// Creates an organisation the account owns, with the first collection
+    /// made with it and the rest added after. Returns its ID and the
+    /// collection IDs in the order named.
+    pub fn organisation(
+        base: &str,
+        session: &mut Session,
+        public: &rsa::PublicKey,
+        name: &str,
+        collections: &[&str],
+    ) -> (String, Vec<String>) {
+        let org_key = SymmetricKey::generate();
+        let wrapped = public
+            .oaep_encrypt::<sha1::Sha1>(&org_key.to_bytes())
+            .unwrap();
+        let org = post(
+            base,
+            session,
+            "/organizations",
+            json!({
+                "name": name,
+                "billingEmail": "billing@example.invalid",
+                "collectionName": org_key.encrypt_str(collections[0]),
+                "key": format!("4.{}", B64.encode(wrapped)),
+                "planType": 0,
+            }),
+        );
+        let org_id = org["id"].as_str().expect("organisation id").to_string();
+        let token = session.access_token().unwrap();
+        let mut listed = ureq::get(format!("{base}/api/organizations/{org_id}/collections"))
+            .header("Authorization", &format!("Bearer {}", token.as_str()))
+            .call()
+            .unwrap();
+        let listed: Value =
+            serde_json::from_str(&listed.body_mut().read_to_string().unwrap()).unwrap();
+        let first = listed["data"][0]["id"]
+            .as_str()
+            .expect("first collection")
+            .to_string();
+        let mut ids = vec![first];
+        for name in &collections[1..] {
+            let made = post(
+                base,
+                session,
+                &format!("/organizations/{org_id}/collections"),
+                json!({ "name": org_key.encrypt_str(name), "groups": [], "users": [] }),
+            );
+            ids.push(made["id"].as_str().expect("collection id").to_string());
+        }
+        (org_id, ids)
+    }
 }
 
 mod live_updates {

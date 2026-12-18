@@ -8,7 +8,7 @@ import { SendsPane } from "sends.slint";
 import { Theme, Icons } from "theme.slint";
 import { Icon, IconButton, ActionButton, Avatar, TypeTile, Segmented, Toggle, Picker } from "widgets.slint";
 import {
-    ItemExtras, ItemMenu, RepromptBanner, RepromptRow, AttachmentsCard, PasskeysCard, MoveCard, FolderPane, SshKeyTools,
+    ItemExtras, ItemMenu, RepromptBanner, RepromptRow, AttachmentsCard, PasskeysCard, MoveCard, OwnerRows, FolderPane, SshKeyTools,
 } from "item-extras.slint";
 import {
     AccountBadge, AccountSummary, DetailField, DetailSection, FieldKind, GroupSummary, ItemHeader, PaneMode, RowIcon,
@@ -581,11 +581,15 @@ export component DetailsPane inherits Rectangle {
                         picked(index) => { root.pick-type(index); }
                     }
 
+                    if root.editing && ItemExtras.owner-visible: OwnerRows {}
+
                     if root.editing: folder-row := HorizontalLayout {
                         spacing: 8px;
                         property <bool> adding;
                         Text {
                             text: "Folder";
+                            // Lined up with the owner rows above, when shown.
+                            min-width: ItemExtras.owner-visible ? 72px : 0px;
                             vertical-alignment: center;
                             font-size: Theme.small;
                             color: Theme.muted;
