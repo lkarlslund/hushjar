@@ -124,6 +124,14 @@ pub enum Cmd {
         needle: Needle,
         values: Values,
     },
+    /// Makes a copy of an item as a new one; prints its ID.
+    Clone {
+        needle: Needle,
+        /// `--name`: the copy's name, instead of "NAME (copy)".
+        name: Option<String>,
+        /// `--to-folder`: the copy's folder; empty for no folder.
+        to_folder: Option<String>,
+    },
     Remove {
         needle: Needle,
     },
@@ -147,7 +155,9 @@ pub enum Cmd {
     },
     Move {
         needle: Needle,
-        organization: String,
+        /// `--to-folder`: the folder to move the item into; empty for none.
+        to_folder: Option<String>,
+        organization: Option<String>,
         collections: Vec<String>,
     },
     /// Lists collections, an item's collections, or sets them.
@@ -210,7 +220,10 @@ Commands:
   add NAME [USER] [--type T] [--folder F] [VALUES]
                               add a login, note, card, identity or ssh-key
   edit NEEDLE [USER] [--folder F] [--name N] [--to-folder F] [VALUES]
-                              change an item; --uri replaces all its URIs
+                              change an item; --uri replaces all its URIs,
+                              --add-uri and --remove-uri change single ones
+  clone NEEDLE [USER] [--folder F] [--name N] [--to-folder F]
+                              make a copy of an item as a new one; prints its ID
   remove NEEDLE [USER] [--folder F]
                               move an item to the trash
   trash [--fields F,..]       list the items in the trash
@@ -220,8 +233,10 @@ Commands:
                               delete an item in the trash for good
   archive NEEDLE [USER] [--folder F], unarchive …
                               move an item into or out of the archive
-  move NEEDLE [USER] [--folder F] --organization O --collection C..
-                              move an item into an organisation
+  move NEEDLE [USER] [--folder F] [--to-folder F] [--organization O --collection C..]
+                              move an item to a folder (--to-folder \"\": none),
+                              or a personal item into an organisation; --collection
+                              alone names the organisation by its collections
   organizations               list the organisations
   collections [--organization O]
                               list the collections
@@ -269,7 +284,8 @@ VALUES, for add and edit (only those of the item's type apply):
   every type: --notes TEXT | --notes-stdin, --favorite, --reprompt,
       --field NAME=VALUE, --hidden-field NAME, --bool-field NAME=true|false,
       edit only: --remove-field NAME, --no-favorite, --no-reprompt
-  login: --username U, --uri URI.., --totp-stdin (edit: --no-totp), PASSWORD:
+  login: --username U, --uri URI.., --totp-stdin (edit: --no-totp,
+      --add-uri URI.., --remove-uri URI..), PASSWORD:
       --password-stdin, or --generate [--length N] [--no-symbols]
       [--only-numbers] [--nonconfusables] [--diceware] (printed)
   card: --cardholder N, --brand B, --exp-month M, --exp-year Y,
@@ -280,7 +296,8 @@ VALUES, for add and edit (only those of the item's type apply):
       --license-number-stdin
   ssh-key: --generate [--key-type ed25519|rsa-2048|rsa-3072|rsa-4096]
       (prints the public key), or --private-key-stdin [--passphrase-stdin]
-  add only: --organization O --collection C..
+  add only: --organization O --collection C.. (with --collection alone the
+      organisation is found from the collections)
 Each --…-stdin option takes the next line of standard input, in the order
 given; --notes-stdin and --private-key-stdin take all that is left.
 
@@ -387,7 +404,12 @@ fn spec(command: &str) -> Option<Spec> {
             args: (0, 0),
         },
         "move" => Spec {
-            values: &["folder", "organization", "collection"],
+            values: &["folder", "to-folder", "organization", "collection"],
+            flags: none,
+            args: (1, 2),
+        },
+        "clone" => Spec {
+            values: &["folder", "name", "to-folder"],
             flags: none,
             args: (1, 2),
         },
@@ -684,6 +706,11 @@ pub fn parse(tokens: &[String]) -> Result<Args, Error> {
                 values,
             }
         }
+        "clone" => Cmd::Clone {
+            needle: p.needle(),
+            name: p.value("name"),
+            to_folder: p.value("to-folder"),
+        },
         "remove" => Cmd::Remove { needle: p.needle() },
         "trash" => Cmd::Trash {
             fields: fields(Field::Name)?,
@@ -696,15 +723,20 @@ pub fn parse(tokens: &[String]) -> Result<Args, Error> {
         "archive" => Cmd::Archive { needle: p.needle() },
         "unarchive" => Cmd::Unarchive { needle: p.needle() },
         "move" => {
-            let organization = p
-                .value("organization")
-                .ok_or_else(|| Error::msg("move needs --organization"))?;
+            let organization = p.value("organization");
             let collections = p.all("collection");
-            if collections.is_empty() {
+            let to_folder = p.value("to-folder");
+            if organization.is_some() && collections.is_empty() {
                 return Err(Error::msg("move needs at least one --collection"));
+            }
+            if organization.is_none() && collections.is_empty() && to_folder.is_none() {
+                return Err(Error::msg(
+                    "move needs --to-folder F, or --organization O with at least one --collection",
+                ));
             }
             Cmd::Move {
                 needle: p.needle(),
+                to_folder,
                 organization,
                 collections,
             }
@@ -961,8 +993,12 @@ mod tests {
             args("add X --type note --notes-stdin --type ssh-key --private-key-stdin").is_err()
         );
         assert!(args("add X --passphrase-stdin").is_err());
-        assert!(args("add X --collection Team").is_err());
+        // --organization alone is refused; --collection alone names the
+        // organisation by its collections.
         assert!(args("add X --organization Acme").is_err());
+        let solo = values("add X --collection Team");
+        assert_eq!(solo.organization, None);
+        assert_eq!(solo.collections, ["Team"]);
         let org = values("add X --organization Acme --collection Team --collection Ops");
         assert_eq!(org.organization.as_deref(), Some("Acme"));
         assert_eq!(org.collections, ["Team", "Ops"]);
@@ -1007,6 +1043,58 @@ mod tests {
         assert!(args("edit Mail --totp-stdin --no-totp").is_err());
         assert!(args("add Mail --no-totp").is_err(), "only edit clears");
         assert!(args("add Mail --to-folder Home").is_err());
+    }
+
+    #[test]
+    fn clone_takes_a_name_and_a_folder() {
+        assert_eq!(
+            cmd("clone Mail sam --folder Work --name Copy --to-folder Home"),
+            Cmd::Clone {
+                needle: Needle {
+                    needle: "Mail".into(),
+                    user: Some("sam".into()),
+                    folder: Some("Work".into()),
+                },
+                name: Some("Copy".into()),
+                to_folder: Some("Home".into()),
+            }
+        );
+        assert!(matches!(
+            cmd("clone Mail"),
+            Cmd::Clone {
+                name: None,
+                to_folder: None,
+                ..
+            }
+        ));
+        assert!(args("clone").is_err());
+        assert!(args("clone Mail a b").is_err());
+        assert!(args("clone Mail --generate").is_err());
+    }
+
+    #[test]
+    fn uris_can_be_added_and_removed() {
+        let v = values("edit Mail --add-uri a.example --add-uri b.example --remove-uri c.example");
+        assert_eq!(
+            v.add_uris,
+            ["a.example".to_string(), "b.example".to_string()]
+        );
+        assert_eq!(v.remove_uris, ["c.example".to_string()]);
+        assert_eq!(v.uris, None, "no --uri given");
+        assert!(v.given.contains(&"add-uri") && v.given.contains(&"remove-uri"));
+        // --uri cannot be combined with them.
+        assert!(args("edit Mail --uri a.example --add-uri b.example").is_err());
+        assert!(args("edit Mail --uri a.example --remove-uri b.example").is_err());
+        assert!(args("edit Mail --uri a.example").is_ok());
+        // Only edit takes them; add does not.
+        assert!(args("add Mail --add-uri a.example").is_err());
+        // And only for logins.
+        use crate::item_args::check_applies;
+        let uri = values("edit Memo --add-uri a");
+        assert_eq!(
+            check_applies(&uri, ItemKind::SecureNote, "Memo"),
+            Err(Error::msg("--add-uri does not apply to Memo, a note"))
+        );
     }
 
     #[test]
@@ -1056,11 +1144,49 @@ mod tests {
                     needle: "Mail".into(),
                     ..Needle::default()
                 },
-                organization: "Acme".into(),
+                to_folder: None,
+                organization: Some("Acme".into()),
                 collections: vec!["Team".into(), "Ops".into()],
             }
         );
-        assert!(args("move Mail --collection Team").is_err());
+        // A folder move, which also works for an organisation's item.
+        assert_eq!(
+            cmd("move Mail --to-folder Home"),
+            Cmd::Move {
+                needle: Needle {
+                    needle: "Mail".into(),
+                    ..Needle::default()
+                },
+                to_folder: Some("Home".into()),
+                organization: None,
+                collections: vec![],
+            }
+        );
+        // Both at once.
+        assert_eq!(
+            cmd("move Mail sam --to-folder Home --organization Acme --collection Team"),
+            Cmd::Move {
+                needle: Needle {
+                    needle: "Mail".into(),
+                    user: Some("sam".into()),
+                    folder: None,
+                },
+                to_folder: Some("Home".into()),
+                organization: Some("Acme".into()),
+                collections: vec!["Team".into()],
+            }
+        );
+        // --collection alone names the organisation by its collections.
+        assert!(matches!(
+            cmd("move Mail --collection Team"),
+            Cmd::Move {
+                to_folder: None,
+                organization: None,
+                ref collections,
+                ..
+            } if *collections == ["Team"]
+        ));
+        assert!(args("move Mail").is_err());
         assert!(args("move Mail --organization Acme").is_err());
         assert_eq!(
             cmd("collections --organization Acme"),

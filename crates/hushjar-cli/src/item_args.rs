@@ -94,6 +94,8 @@ pub const EDIT: Spec = Spec {
         "to-folder",
         "remove-field",
         "uri",
+        "add-uri",
+        "remove-uri",
         "notes",
         "length",
         "username",
@@ -225,6 +227,10 @@ pub struct Values {
     pub username: Option<String>,
     /// Replaces every URI.
     pub uris: Option<Vec<String>>,
+    /// URIs to append to a login (`--add-uri`).
+    pub add_uris: Vec<String>,
+    /// URIs to drop from a login (`--remove-uri`).
+    pub remove_uris: Vec<String>,
     /// A new password (or SSH key) to make.
     pub generate: Option<Generate>,
     pub key_type: Option<Algorithm>,
@@ -277,8 +283,10 @@ pub fn applies(option: &str, kind: ItemKind) -> bool {
         | "hidden-field" | "bool-field" | "remove-field" => true,
         "username" => matches!(kind, K::Login | K::Identity),
         "generate" => matches!(kind, K::Login | K::SshKey),
-        "uri" | "password-stdin" | "totp-stdin" | "no-totp" | "length" | "no-symbols"
-        | "only-numbers" | "nonconfusables" | "diceware" => kind == K::Login,
+        "uri" | "add-uri" | "remove-uri" | "password-stdin" | "totp-stdin" | "no-totp"
+        | "length" | "no-symbols" | "only-numbers" | "nonconfusables" | "diceware" => {
+            kind == K::Login
+        }
         "cardholder" | "brand" | "exp-month" | "exp-year" | "number-stdin" | "code-stdin" => {
             kind == K::Card
         }
@@ -344,6 +352,13 @@ impl Values {
         }
         let uris = p.all("uri");
         v.uris = (!uris.is_empty()).then_some(uris);
+        v.add_uris = p.all("add-uri");
+        v.remove_uris = p.all("remove-uri");
+        if v.uris.is_some() && !(v.add_uris.is_empty() && v.remove_uris.is_empty()) {
+            return Err(Error::msg(
+                "--uri replaces all URIs; use it alone, not with --add-uri or --remove-uri",
+            ));
+        }
         let either = |yes: &str, no: &str| -> Result<Option<bool>, Error> {
             match (p.flag(yes), p.flag(no)) {
                 (true, true) => Err(Error::msg(format!("use either --{yes} or --{no}"))),
@@ -375,9 +390,6 @@ impl Values {
         }
         if p.flag("notes-stdin") && v.notes.is_some() {
             return Err(Error::msg("use either --notes or --notes-stdin"));
-        }
-        if !v.collections.is_empty() && v.organization.is_none() {
-            return Err(Error::msg("--collection needs --organization"));
         }
         if v.organization.is_some() && v.collections.is_empty() {
             return Err(Error::msg("--organization needs at least one --collection"));
