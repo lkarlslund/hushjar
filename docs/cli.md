@@ -27,12 +27,13 @@ they never ask.
   refuses to start without one.
 - **The app may ask.** When "Ask before huja uses an item" is on, `get`,
   `code`, `history`, every command that changes items or folders
-  (`add`, `edit`, `remove`, `restore`, `purge`, `archive`, `unarchive`,
-  `move`, `collections` with `--collection`, `folder`), the attachment
-  commands, `import`, `send add|edit|remove|link` and the account changes
-  `logout`, `remove-account`, `pin set`, `pin remove`, `approve-login` and
-  `deny-login` wait for the user's OK in Hushjar's window, or in
-  `huja configure` when it is open in a terminal. `huja` prints
+  (`add`, `edit`, `clone`, `remove`, `restore`, `purge`, `archive`,
+  `unarchive`, `move`, `collections` with `--collection`, `folder`), the
+  attachment commands, `import`, `send add|edit|remove|link` and the
+  account changes `logout`, `remove-account`, `pin set`, `pin remove`,
+  `approve-login` and `deny-login` wait for the user's OK in Hushjar's
+  window, or in `huja configure` when it is open in a terminal. `huja`
+  prints
   `huja: waiting for your OK in Hushjar's window or huja configure` on
   standard error and waits up to about 75 seconds. A refusal fails with
   `huja: not allowed when asked`. Accounts unlocked or signed in
@@ -328,6 +329,7 @@ An item whose organisation hides passwords from its members fails with
 |---|---|
 | `add NAME [USER] [--type T] [--folder F] [--organization O --collection C..] [VALUES]` | adds an item |
 | `edit NEEDLE [USER] [--folder F] [--name N] [--to-folder F] [VALUES]` | changes an item: what is given, nothing else |
+| `clone NEEDLE [USER] [--folder F] [--name N] [--to-folder F]` | makes a copy of an item as a new one; prints the new item's ID |
 | `remove NEEDLE [USER] [--folder F]` | moves the item to the trash |
 
 `--type` is `login` (the default), `note`, `card`, `identity` or
@@ -335,8 +337,17 @@ An item whose organisation hides passwords from its members fails with
 and USER pick the item; `--to-folder F` moves it into the folder F
 (`--to-folder ""`: no folder). `add --folder` puts the new item in F.
 `add --organization O --collection C` (once per collection, at least one)
-adds it to an organisation instead of your own vault. Folders,
+adds it to an organisation instead of your own vault; with `--collection`
+alone the organisation is found from the collections, and must be the one
+they all belong to. Folders,
 organisations and collections are named by their name or ID.
+
+`clone` copies the type, name, values, favourite, re-prompt, notes,
+custom fields and folder, as the app's item menu does; `--name N` sets the
+copy's name instead of `NAME (copy)` and `--to-folder F` puts the copy in F
+(`--to-folder ""`: no folder). Attachments, passkeys and the password
+history are not copied. An item that cannot be copied (in the trash,
+unreadable, or its organisation hides its password) fails with a message.
 
 VALUES are options for the item's type; others fail. For every type:
 
@@ -352,7 +363,7 @@ VALUES are options for the item's type; others fail. For every type:
 
 | Type | Options |
 |---|---|
-| login | `--username U`, `--uri URI` (each; replaces all URIs), `--totp-stdin` (the verification code's secret), `--no-totp` (`edit`: removes it), PASSWORD |
+| login | `--username U`, `--uri URI` (each; replaces all URIs), `--totp-stdin` (the verification code's secret), `--no-totp` (`edit`: removes it), PASSWORD; `edit` only: `--add-uri URI` (each; appends one that is not there yet) and `--remove-uri URI` (each; removes the URI equal to it, or fails) — neither with `--uri` |
 | note | only the options for every type |
 | card | `--cardholder NAME`, `--brand B`, `--exp-month M`, `--exp-year Y`, `--number-stdin`, `--code-stdin` |
 | identity | `--title`, `--first-name`, `--middle-name`, `--last-name`, `--username`, `--company`, `--email`, `--phone`, `--address1`, `--address2`, `--address3`, `--city`, `--state`, `--postal-code`, `--country` (each with a value; `""` clears it), `--ssn-stdin`, `--passport-number-stdin`, `--license-number-stdin` |
@@ -399,10 +410,13 @@ archived, `unarchive` among the archived.
 | `collections [--organization O]` | lists the collections (of one organisation) | `NAME<TAB>ORGANIZATION<TAB>ID<TAB>ACCOUNT<TAB>writable\|read-only` |
 | `collections NEEDLE [USER] [--folder F]` | lists an item's collections | as above |
 | `collections NEEDLE [USER] [--folder F] --collection C..` | puts an organisation's item in these collections | nothing |
-| `move NEEDLE [USER] [--folder F] --organization O --collection C..` | moves a personal item into an organisation | nothing |
+| `move NEEDLE [USER] [--folder F] [--to-folder F] [--organization O --collection C..]` | moves an item to the folder F (an organisation's items too; `--to-folder ""`: no folder), or a personal item into an organisation; the two may be combined | nothing |
 
 Collections must be writable for you. As in the app, read-only collections
-an item is in stay. A moved item cannot be moved back.
+an item is in stay. A moved item cannot be moved back. With `--collection`
+alone (no `--organization`) the organisation is found from the collections,
+which must all belong to one; `move` and `add` then fail and say so when
+the name fits collections of several organisations.
 
 ### Folders
 
@@ -560,6 +574,7 @@ huja add Deploy --type ssh-key --generate >> ~/.ssh/authorized_keys.new   # the 
 printf '%s\n' "$PIN" | huja edit Router --hidden-field PIN --field Model=RT-AX58U
 huja edit Router --to-folder Home --favorite
 huja move Router --organization Acme --collection Network
+huja clone "Staging DB" --name "Staging DB (test)" --to-folder Home   # prints the new item's ID
 huja folder add Work/Code
 huja remove "Old DB" && huja purge "Old DB" --yes   # gone for good
 huja settings set cli-ask every
