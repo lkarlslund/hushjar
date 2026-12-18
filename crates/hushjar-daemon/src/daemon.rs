@@ -154,6 +154,14 @@ pub struct CollectionSummary {
     pub read_only: bool,
 }
 
+/// A record's local ID and the server ID that replaced it on upload.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IdAlias {
+    pub account: String,
+    pub local: String,
+    pub server: String,
+}
+
 impl ItemSummary {
     fn new(account: &str, vault: &Vault, item: &Item) -> Self {
         let folder = item
@@ -211,6 +219,10 @@ pub enum Message {
         organizations: Vec<OrganizationSummary>,
         #[serde(default)]
         collections: Vec<CollectionSummary>,
+        /// Local IDs of items created here and the server IDs that
+        /// replaced them on upload (see `Vault::aliases`).
+        #[serde(default)]
+        aliases: Vec<IdAlias>,
     },
     /// The answer to [`Request::Get`].
     Item { account: String, item: Box<Item> },
@@ -1037,6 +1049,8 @@ impl Dispatcher {
             },
             _ => return Some(request),
         };
+        // An item's local ID and the server ID that replaced it are one item.
+        let key = (key.0.clone(), self.canonical_id(&key.0, &key.1));
         if !command_line_allowed(&self.store) {
             self.deny(client, &request, CLI_OFF);
             return None;
@@ -1276,9 +1290,15 @@ impl Dispatcher {
         let mut folders = Vec::new();
         let mut organizations = Vec::new();
         let mut collections = Vec::new();
+        let mut aliases = Vec::new();
         for a in &self.accounts {
             if let Some(vault) = &a.known.vault {
                 let account = &a.profile.id;
+                aliases.extend(vault.aliases.iter().map(|(local, server)| IdAlias {
+                    account: account.clone(),
+                    local: local.clone(),
+                    server: server.clone(),
+                }));
                 folders.extend(vault.folders.iter().map(|f| FolderSummary {
                     account: account.clone(),
                     id: f.id.clone(),
@@ -1309,6 +1329,7 @@ impl Dispatcher {
             folders,
             organizations,
             collections,
+            aliases,
         }
     }
 
@@ -1331,6 +1352,17 @@ impl Dispatcher {
         if !self.apps.contains(&client) && !self.approvers.contains(&client) {
             self.send(client, Message::SettingsChanged);
         }
+    }
+
+    /// The current ID of a record of `account`: the server's ID for a
+    /// local one that was replaced on upload (see `Vault::aliases`).
+    fn canonical_id(&self, account: &str, id: &str) -> String {
+        self.accounts
+            .iter()
+            .find(|a| a.profile.id == account)
+            .and_then(|a| a.known.vault.as_ref())
+            .map_or(id, |v| v.resolve(id))
+            .to_string()
     }
 
     fn get(&self, account: &str, id: &str) -> Result<Item, String> {

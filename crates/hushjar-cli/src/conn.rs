@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 use hushjar_core::store::Store;
 use hushjar_core::vault::Item;
 use hushjar_daemon::daemon::{
-    AccountInfo, Client, CollectionSummary, Daemon, FolderSummary, ItemSummary, Message,
+    AccountInfo, Client, CollectionSummary, Daemon, FolderSummary, IdAlias, ItemSummary, Message,
     OrganizationSummary, Request,
 };
 use hushjar_daemon::settings::Setting;
@@ -124,6 +124,20 @@ pub struct Listing {
     pub folders: Vec<FolderSummary>,
     pub organizations: Vec<OrganizationSummary>,
     pub collections: Vec<CollectionSummary>,
+    /// Local IDs of items created here and the server IDs that replaced
+    /// them on upload.
+    pub aliases: Vec<IdAlias>,
+}
+
+impl Listing {
+    /// The server ID that replaced the local ID `id` of an item of
+    /// `account`, if it was replaced.
+    pub fn replaced(&self, account: &str, id: &str) -> Option<&str> {
+        self.aliases
+            .iter()
+            .find(|a| a.account == account && a.local == id)
+            .map(|a| a.server.as_str())
+    }
 }
 
 /// A connection that has had its welcome.
@@ -240,6 +254,7 @@ impl Conn {
                 folders,
                 organizations,
                 collections,
+                aliases,
             } = self.next(&mut deadline, "list the items")?
             {
                 return Ok(Listing {
@@ -247,6 +262,7 @@ impl Conn {
                     folders,
                     organizations,
                     collections,
+                    aliases,
                 });
             }
         }

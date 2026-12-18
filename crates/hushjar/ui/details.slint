@@ -467,6 +467,11 @@ export component DetailsPane inherits Rectangle {
                 padding-top: 16px;
 
                 VerticalLayout {
+                    // As wide as there is room for, up to 760 px, whatever
+                    // the content: long texts elide or wrap instead of
+                    // widening the column, so it keeps its width while
+                    // viewing and editing.
+                    preferred-width: 760px;
                     max-width: 760px;
                     min-width: 280px;
                     horizontal-stretch: 1;

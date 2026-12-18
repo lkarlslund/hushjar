@@ -73,6 +73,25 @@ pub(super) struct Extras {
     ssh_error: String,
 }
 
+impl Extras {
+    /// The item `old` of the account `profile` is now called `new` (its
+    /// upload gave it the server's ID): keep what was shown and answered.
+    pub(super) fn item_renamed(&mut self, profile: &str, old: &str, new: &str) {
+        let key = |id: &str| format!("item:{profile}:{id}");
+        if self.shown_key == key(old) {
+            self.shown_key = key(new);
+        }
+        for pair in [&mut self.verified, &mut self.verifying]
+            .into_iter()
+            .flatten()
+        {
+            if pair.0 == profile && pair.1 == old {
+                pair.1 = new.to_string();
+            }
+        }
+    }
+}
+
 /// Runs `f` on the UI thread, with the window and state, from any thread.
 fn on_ui(f: impl FnOnce(&AppWindow, &Shared) + Send + 'static) {
     let _ = slint::invoke_from_event_loop(move || {

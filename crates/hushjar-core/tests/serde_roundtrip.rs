@@ -196,6 +196,7 @@ fn vault_round_trips_byte_for_byte() {
         }],
         items: vec![login.clone(), card_item(), ssh_item()],
         sends: vec![send.clone()],
+        aliases: [("local-1".to_string(), "server-1".to_string())].into(),
     };
     let bytes = serde_json::to_vec(&vault).expect("serializes");
     let back: Vault = serde_json::from_slice(&bytes).expect("deserializes");

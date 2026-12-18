@@ -129,6 +129,9 @@ pub struct Session {
     pub vault: Vault,
     sync: Value,
     pending: Vec<Change>,
+    /// Local IDs of records created here and the server IDs that replaced
+    /// them on upload, oldest first; copied into [`Vault::aliases`].
+    aliases: Vec<(String, String)>,
     conflict: Option<(String, Value)>,
     online: Option<Online>,
     refresh: Option<Zeroizing<String>>,
@@ -344,6 +347,7 @@ impl Session {
             keys,
             vault,
             pending,
+            aliases: Vec::new(),
             conflict: None,
             sync,
             online: Some(Online {
@@ -463,6 +467,10 @@ impl Session {
                 .map(|v| serde_json::from_value(v.clone()))
                 .transpose()
                 .map_err(|_| CryptoError::Malformed)?
+                .unwrap_or_default(),
+            aliases: cache
+                .get("aliases")
+                .and_then(|v| serde_json::from_value(v.clone()).ok())
                 .unwrap_or_default(),
         };
         session.refresh_local();
@@ -599,8 +607,8 @@ impl Session {
             .map(|k| PrivateKey::unwrap(&self.keys.user, k))
             .transpose()?;
         self.keys = Keys::new(self.keys.user.clone(), private.as_ref(), &sync);
-        self.vault = vault::decrypt_sync(&sync, &self.keys);
         self.sync = sync;
+        self.refresh_local();
         self.synced_at = Some(unix_now());
         self.persist(store)
     }
@@ -610,6 +618,7 @@ impl Session {
         let cache = json!({
             "sync": self.sync,
             "pending": self.pending,
+            "aliases": self.aliases,
             "refresh_token": self.refresh.as_deref().map(String::as_str),
             "remember_token": self.remember.as_deref().map(String::as_str),
             "synced_at": self.synced_at,
@@ -629,18 +638,17 @@ impl Session {
         if !item.editable {
             return Err(SessionError::ReadOnly);
         }
-        if !item.is_new() {
+        let id = if item.is_new() {
+            uuid::Uuid::new_v4().to_string()
+        } else {
             let current = self.vault.item(&item.id).ok_or(SessionError::NotFound)?;
             if !current.editable {
                 return Err(SessionError::ReadOnly);
             }
-        }
-        let body = vault::encrypt_item(item, &self.keys)?;
-        let id = if item.is_new() {
-            uuid::Uuid::new_v4().to_string()
-        } else {
-            item.id.clone()
+            // Its server ID, when `item` still has the local one.
+            current.id.clone()
         };
+        let body = vault::encrypt_item(item, &self.keys)?;
         let mut after = merged(&item.raw, &body);
         after["id"] = json!(id);
         after["collectionIds"] = json!(item.collection_ids);
@@ -807,6 +815,8 @@ impl Session {
         item_id: &str,
         credential_id: &str,
     ) -> Result<Item, SessionError> {
+        // A local ID the item had before its upload still finds it.
+        let item_id = &self.vault.resolve(item_id).to_string();
         let mut item = self
             .vault
             .item(item_id)
@@ -827,6 +837,8 @@ impl Session {
         organization_id: &str,
         collection_ids: &[String],
     ) -> Result<Item, SessionError> {
+        // A local ID the item had before its upload still finds it.
+        let item_id = &self.vault.resolve(item_id).to_string();
         let item = self.vault.item(item_id).ok_or(SessionError::NotFound)?;
         if !item.editable {
             return Err(SessionError::ReadOnly);
@@ -876,6 +888,8 @@ impl Session {
         item_id: &str,
         collection_ids: &[String],
     ) -> Result<Item, SessionError> {
+        // A local ID the item had before its upload still finds it.
+        let item_id = &self.vault.resolve(item_id).to_string();
         let item = self.vault.item(item_id).ok_or(SessionError::NotFound)?;
         let Some(organization) = item.organization_id.clone() else {
             return Err(SessionError::Invalid(
@@ -931,6 +945,8 @@ impl Session {
         item_id: &str,
         attachment_id: &str,
     ) -> Result<Zeroizing<Vec<u8>>, SessionError> {
+        // A local ID the item had before its upload still finds it.
+        let item_id = &self.vault.resolve(item_id).to_string();
         let raw = self
             .vault
             .item(item_id)
@@ -988,6 +1004,8 @@ impl Session {
         file_name: &str,
         bytes: &[u8],
     ) -> Result<Item, SessionError> {
+        // A local ID the item had before its upload still finds it.
+        let item_id = &self.vault.resolve(item_id).to_string();
         if bytes.len() > MAX_FILE_BYTES {
             return Err(SessionError::FileTooLarge);
         }
@@ -1074,6 +1092,8 @@ impl Session {
         item_id: &str,
         attachment_id: &str,
     ) -> Result<(), SessionError> {
+        // A local ID the item had before its upload still finds it.
+        let item_id = &self.vault.resolve(item_id).to_string();
         let item = self.vault.item(item_id).ok_or(SessionError::NotFound)?;
         if !item.editable {
             return Err(SessionError::ReadOnly);

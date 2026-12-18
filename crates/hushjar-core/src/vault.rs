@@ -5,7 +5,7 @@
 //! values Hushjar edits, so data it does not understand (passkeys,
 //! attachments, newer item types) is sent back unchanged.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use base64::Engine;
@@ -446,11 +446,26 @@ pub struct Vault {
     pub organizations: Vec<Organization>,
     pub items: Vec<Item>,
     pub sends: Vec<SendEntry>,
+    /// Records created here get a local ID until their upload, when the
+    /// server gives them its own. This maps those local IDs to the server's,
+    /// so whoever still holds a local ID (an open view, a script that
+    /// printed it) finds the record. See [`Vault::resolve`].
+    #[serde(default)]
+    pub aliases: BTreeMap<String, String>,
 }
 
 impl Vault {
+    /// The item with this ID, or with the server ID that replaced this
+    /// local one.
     pub fn item(&self, id: &str) -> Option<&Item> {
-        self.items.iter().find(|i| i.id == id)
+        let find = |id: &str| self.items.iter().find(|i| i.id == id);
+        find(id).or_else(|| find(self.aliases.get(id)?))
+    }
+
+    /// The current ID of a record: the server's ID for a local ID that was
+    /// replaced on upload, otherwise `id` itself.
+    pub fn resolve<'a>(&'a self, id: &'a str) -> &'a str {
+        self.aliases.get(id).map_or(id, String::as_str)
     }
 
     pub fn send(&self, id: &str) -> Option<&SendEntry> {
@@ -1017,6 +1032,23 @@ pub(crate) fn civil_date(days: i64) -> (i64, i64, i64) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_replaced_local_id_still_finds_its_item() {
+        let mut item = Item::new(ItemKind::SecureNote, None, None);
+        item.id = "server-1".into();
+        let vault = Vault {
+            items: vec![item],
+            aliases: [("local-1".to_string(), "server-1".to_string())].into(),
+            ..Default::default()
+        };
+        assert_eq!(vault.item("server-1").unwrap().id, "server-1");
+        assert_eq!(vault.item("local-1").unwrap().id, "server-1");
+        assert!(vault.item("other").is_none());
+        assert_eq!(vault.resolve("local-1"), "server-1");
+        assert_eq!(vault.resolve("server-1"), "server-1");
+        assert_eq!(vault.resolve("other"), "other");
+    }
 
     fn keys() -> Keys {
         Keys {

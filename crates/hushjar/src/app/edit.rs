@@ -149,6 +149,48 @@ pub(super) fn quick_save(win: &AppWindow, st: &Shared, change: impl FnOnce(&mut 
         .send(Command::Save(Box::new(core)));
 }
 
+/// The server ID that replaced the local ID `id` of an item of `vault` on
+/// upload, when the local one is gone.
+fn replaced_id(vault: &core::Vault, id: &str) -> Option<String> {
+    let server = vault.aliases.get(id)?;
+    (!vault.items.iter().any(|i| i.id == id)).then(|| server.clone())
+}
+
+/// After an upload has given a new item the server's ID, points the shown
+/// item and an open editor of it at that ID. Call after replacing the
+/// account's vault; the selection follows with [`reselect_shown`].
+pub(super) fn follow_replaced_ids(state: &mut State, account: usize) {
+    let Some(vault) = state.accounts.get(account).and_then(|a| a.vault.as_ref()) else {
+        return;
+    };
+    let profile = state.accounts[account].profile.id.clone();
+    let mut renamed = Vec::new();
+    if let Shown::Item { account: a, id } = &state.shown
+        && *a == account
+        && let Some(new) = replaced_id(vault, id)
+    {
+        renamed.push((id.clone(), new.clone()));
+        state.shown = Shown::Item { account, id: new };
+    }
+    if let Some(d) = state
+        .draft
+        .as_mut()
+        .filter(|d| d.account == account && !d.is_new)
+        && let Some(new) = replaced_id(vault, &d.item.id)
+    {
+        renamed.push((d.item.id.clone(), new.clone()));
+        d.item.id = new.clone();
+        d.original.id = new.clone();
+        // The uploaded record, so saving sends the server's revision.
+        if let Some(fresh) = vault.item(&new) {
+            d.core = fresh.clone();
+        }
+    }
+    for (old, new) in renamed {
+        state.extras.item_renamed(&profile, &old, &new);
+    }
+}
+
 /// After the tree changes, point the selection at a row for the shown item.
 pub(super) fn reselect_shown(win: &AppWindow, st: &Shared) {
     let key = {
@@ -310,4 +352,28 @@ pub(super) fn new_item(win: &AppWindow, st: &Shared) -> bool {
     win.set_type_index(0);
     render(win, st);
     true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_local_id_is_replaced_only_once_its_item_is_gone() {
+        let mut item = core::Item::new(core::ItemKind::SecureNote, None, None);
+        item.id = "server-1".into();
+        let mut vault = core::Vault {
+            items: vec![item],
+            aliases: [("local-1".to_string(), "server-1".to_string())].into(),
+            ..Default::default()
+        };
+        assert_eq!(replaced_id(&vault, "local-1").as_deref(), Some("server-1"));
+        assert_eq!(replaced_id(&vault, "server-1"), None);
+        assert_eq!(replaced_id(&vault, "other"), None);
+        // Still there under its local ID (not uploaded yet): nothing to follow.
+        let mut local = core::Item::new(core::ItemKind::SecureNote, None, None);
+        local.id = "local-1".into();
+        vault.items.push(local);
+        assert_eq!(replaced_id(&vault, "local-1"), None);
+    }
 }

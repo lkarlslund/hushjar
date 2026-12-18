@@ -611,6 +611,7 @@ mod tests {
             ],
             organizations: vec![],
             collections: vec![],
+            aliases: vec![],
         }
     }
 

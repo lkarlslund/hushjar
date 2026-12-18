@@ -218,7 +218,8 @@ Commands:
   generate [LEN] [--no-symbols] [--only-numbers] [--nonconfusables] [--diceware]
                               print a new password (LEN words with --diceware)
   add NAME [USER] [--type T] [--folder F] [VALUES]
-                              add a login, note, card, identity or ssh-key
+                              add a login, note, card, identity or ssh-key;
+                              prints its ID
   edit NEEDLE [USER] [--folder F] [--name N] [--to-folder F] [VALUES]
                               change an item; --uri replaces all its URIs,
                               --add-uri and --remove-uri change single ones
