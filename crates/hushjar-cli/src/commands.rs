@@ -165,6 +165,11 @@ pub fn run(ctx: &Ctx, cmd: &Cmd, out: &mut impl Write) -> Result<(), Error> {
         }
         Cmd::Add { kind, values } => items::add(ctx, out, *kind, values),
         Cmd::Edit { needle, values } => items::edit(ctx, out, needle, values),
+        Cmd::Clone {
+            needle,
+            name,
+            to_folder,
+        } => items::clone_item(ctx, out, needle, name.as_deref(), to_folder.as_deref()),
         Cmd::Remove { needle } => remove(ctx, needle),
         Cmd::Trash { fields } => organize::trash(ctx, out, fields),
         Cmd::Restore { needle } => organize::restore(ctx, needle),
@@ -173,9 +178,16 @@ pub fn run(ctx: &Ctx, cmd: &Cmd, out: &mut impl Write) -> Result<(), Error> {
         Cmd::Unarchive { needle } => organize::archive(ctx, needle, false),
         Cmd::Move {
             needle,
+            to_folder,
             organization,
             collections,
-        } => organize::move_to(ctx, needle, organization, collections),
+        } => organize::move_to(
+            ctx,
+            needle,
+            to_folder.as_deref(),
+            organization.as_deref(),
+            collections,
+        ),
         Cmd::Collections {
             needle,
             organization,

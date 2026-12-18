@@ -173,21 +173,112 @@ pub(crate) fn find_collections(
     Ok(ids)
 }
 
+/// The organisation the collections `wanted` (IDs or names) of `account`
+/// belong to, for `--collection` without `--organization`. All of them must
+/// lie in one organisation; a name that fits collections of several fails
+/// and lists them.
+pub(crate) fn organization_of_collections(
+    listing: &Listing,
+    account: &str,
+    wanted: &[String],
+) -> Result<String, Error> {
+    let organization_name = |organization: &str| -> String {
+        listing
+            .organizations
+            .iter()
+            .find(|o| o.account == account && o.id == organization)
+            .map_or_else(|| organization.to_string(), |o| o.name.clone())
+    };
+    let mut found: Option<String> = None;
+    for name in wanted {
+        let mine = || listing.collections.iter().filter(|c| c.account == account);
+        let by_id: Vec<&CollectionSummary> = mine().filter(|c| c.id == *name).collect();
+        let named: Vec<&CollectionSummary> = if by_id.is_empty() {
+            mine().filter(|c| c.name == *name).collect()
+        } else {
+            by_id
+        };
+        // Several of that name in one organisation still name it; which
+        // collection is meant is find_collections' question.
+        let one_organization = named.iter().all(|c| {
+            named
+                .first()
+                .is_some_and(|f| f.organization == c.organization)
+        });
+        let named = if one_organization && !named.is_empty() {
+            &named[..1]
+        } else {
+            &named[..]
+        };
+        match named {
+            [] => {
+                return Err(Error::msg(format!(
+                    "no collection '{name}'; see huja collections"
+                )));
+            }
+            [one] => {
+                let organization = &one.organization;
+                match &found {
+                    None => found = Some(organization.clone()),
+                    Some(seen) if seen != organization => {
+                        return Err(Error::msg(format!(
+                            "'{name}' is in the organisation '{}', not in '{}'; give --organization",
+                            organization_name(organization),
+                            organization_name(seen),
+                        )));
+                    }
+                    Some(_) => {}
+                }
+            }
+            many => {
+                let mut message =
+                    format!("several collections are named '{name}'; give --organization:");
+                for c in many {
+                    message.push_str(&format!(
+                        "\n  {}\t{}\t{}",
+                        c.name,
+                        organization_name(&c.organization),
+                        c.id
+                    ));
+                }
+                return Err(Error::msg(message));
+            }
+        }
+    }
+    found.ok_or_else(|| Error::msg("give at least one --collection"))
+}
+
+/// Moves an item into a folder (`to_folder`, empty for none), into an
+/// organisation (`organization` with `collections`, which may name their
+/// organisation themselves), or both.
 pub fn move_to(
     ctx: &Ctx,
     needle: &Needle,
-    organization: &str,
+    to_folder: Option<&str>,
+    organization: Option<&str>,
     collections: &[String],
 ) -> Result<(), Error> {
     let (conn, found) = pick_where(ctx, needle, |i| !i.deleted)?;
-    if found.organization.is_some() {
+    let into_organization = organization.is_some() || !collections.is_empty();
+    if into_organization && found.organization.is_some() {
         return Err(Error::msg(format!(
             "{} belongs to an organisation already; change its collections with huja collections",
             found.name
         )));
     }
+    // The folder changes first, so a move into an organisation takes the
+    // item with its new (personal) folder.
+    if let Some(wanted) = to_folder {
+        crate::items::move_to_folder(&conn, &found.account, &found.id, wanted)?;
+    }
+    if !into_organization {
+        return Ok(());
+    }
     let listing = conn.listing()?;
-    let organization = find_organization(&listing, &found.account, organization)?;
+    let organization = match organization {
+        Some(wanted) => find_organization(&listing, &found.account, wanted)?,
+        None => organization_of_collections(&listing, &found.account, collections)?,
+    };
     let collections = find_collections(&listing, &found.account, &organization, collections)?;
     act(
         &conn,
@@ -502,7 +593,7 @@ pub fn folder(ctx: &Ctx, command: &FolderCmd) -> Result<(), Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use hushjar_daemon::daemon::FolderSummary;
+    use hushjar_daemon::daemon::{FolderSummary, OrganizationSummary};
 
     fn listing() -> Listing {
         let folder = |account: &str, id: &str, name: &str| FolderSummary {
@@ -570,5 +661,62 @@ mod tests {
         assert!(ids(&["Twice"]).is_err());
         assert!(ids(&["Nope"]).is_err());
         assert!(find_collections(&l, "a", "o2", &["c1".to_string()]).is_err());
+    }
+
+    #[test]
+    fn an_organisation_is_found_from_its_collections() {
+        let mut l = listing();
+        let collection = |id: &str, org: &str, name: &str| CollectionSummary {
+            account: "a".into(),
+            id: id.into(),
+            organization: org.into(),
+            name: name.into(),
+            read_only: false,
+        };
+        l.organizations = vec![
+            OrganizationSummary {
+                account: "a".into(),
+                id: "o1".into(),
+                name: "Acme".into(),
+            },
+            OrganizationSummary {
+                account: "a".into(),
+                id: "o2".into(),
+                name: "Beta".into(),
+            },
+        ];
+        l.collections = vec![
+            collection("c1", "o1", "Team"),
+            collection("c2", "o1", "Ops"),
+            collection("c3", "o2", "Board"),
+            collection("c4", "o1", "Vault"),
+            collection("c5", "o2", "Vault"),
+        ];
+        let one = |names: &[&str]| -> Result<String, Error> {
+            let names: Vec<String> = names.iter().map(|n| n.to_string()).collect();
+            organization_of_collections(&l, "a", &names)
+        };
+        assert_eq!(one(&["Team", "Ops"]).unwrap(), "o1");
+        assert_eq!(one(&["c3"]).unwrap(), "o2");
+        // Two collections of the same name in two organisations: list them.
+        let Err(Error::Msg(message)) = one(&["Vault"]) else {
+            panic!("two organisations have a 'Vault'");
+        };
+        assert!(
+            message.starts_with("several collections are named 'Vault'")
+                && message.contains("Acme")
+                && message.contains("Beta"),
+            "{message}"
+        );
+        // Collections of two different organisations.
+        let Err(Error::Msg(message)) = one(&["Ops", "c3"]) else {
+            panic!("'Ops' and 'c3' are in different organisations");
+        };
+        assert!(message.contains("organisation"), "{message}");
+        assert!(one(&["Nope"]).is_err());
+        // Two of a name in one organisation still name that organisation.
+        l.collections.push(collection("c6", "o1", "Team"));
+        let team = ["Team".to_string()];
+        assert_eq!(organization_of_collections(&l, "a", &team).unwrap(), "o1");
     }
 }

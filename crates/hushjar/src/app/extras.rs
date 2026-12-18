@@ -111,52 +111,6 @@ pub(super) fn shown_detail(field: &Field, view: bool, locked: bool) -> DetailFie
     to_detail(field, view)
 }
 
-/// Whether an item can be copied into a new one. Not when its type cannot
-/// be edited here, values could not be decrypted, or its organisation hides
-/// its passwords (a copy would show them).
-fn can_clone(item: &core::Item) -> bool {
-    item.kind.editable() && item.unreadable == 0 && item.view_password && !item.deleted
-}
-
-fn copy_name(name: &str) -> String {
-    if name.trim().is_empty() {
-        "Copy".into()
-    } else {
-        format!("{name} (copy)")
-    }
-}
-
-/// A new item with the same type, values, folder and owner as `item`,
-/// named "<name> (copy)". Attachments, passkeys and password history are
-/// not copied, and nothing of the original JSON is reused.
-fn clone_item(item: &core::Item) -> Option<core::Item> {
-    if !can_clone(item) {
-        return None;
-    }
-    let mut copy = core::Item::new(
-        item.kind,
-        item.organization_id.clone(),
-        item.folder_id.clone(),
-    );
-    copy.collection_ids = item.collection_ids.clone();
-    copy.name = copy_name(&item.name);
-    copy.notes = item.notes.clone();
-    copy.favorite = item.favorite;
-    copy.reprompt = item.reprompt;
-    copy.login = core::Login {
-        username: item.login.username.clone(),
-        password: item.login.password.clone(),
-        totp: item.login.totp.clone(),
-        uris: item.login.uris.clone(),
-        ..Default::default()
-    };
-    copy.card = item.card.clone();
-    copy.identity = item.identity.clone();
-    copy.ssh_key = item.ssh_key.clone();
-    copy.fields = item.fields.clone();
-    Some(copy)
-}
-
 /// A size for people: "820 bytes", "1.2 KB", "500 MB" (1024-based, as the
 /// Bitwarden clients count).
 pub(super) fn format_size(bytes: u64) -> String {
@@ -239,7 +193,7 @@ fn menu_entries(item: &core::Item, online: bool, has_organizations: bool) -> Vec
         enabled: online,
     };
     let mut out = Vec::new();
-    if can_clone(item) {
+    if item.can_copy() {
         out.push(entry("clone", "Clone"));
     }
     if editable {
@@ -704,7 +658,10 @@ fn clone_shown(win: &AppWindow, st: &Shared, account: usize, id: &str) {
         toast(win, st, "Enter your master password first");
         return;
     }
-    let copy = st.borrow().core_item(account, id).and_then(clone_item);
+    let copy = st
+        .borrow()
+        .core_item(account, id)
+        .and_then(core::Item::copy);
     let Some(copy) = copy else {
         toast(win, st, "This item cannot be cloned");
         return;
@@ -1818,50 +1775,6 @@ mod tests {
         item.created = "2026-01-01T00:00:00Z".into();
         item.raw = serde_json::json!({ "id": "abc", "key": "2.x|y|z" });
         item
-    }
-
-    #[test]
-    fn clone_copies_values_but_not_identity_files_or_passkeys() {
-        let original = login();
-        let copy = clone_item(&original).expect("clonable");
-        assert!(copy.is_new(), "a copy is a new item");
-        assert_eq!(copy.name, "Mail (copy)");
-        assert_eq!(copy.kind, ItemKind::Login);
-        assert_eq!(copy.organization_id.as_deref(), Some("org"));
-        assert_eq!(copy.folder_id.as_deref(), Some("work"));
-        assert_eq!(copy.collection_ids, vec!["c1".to_string()]);
-        assert_eq!(copy.login.username, "sam");
-        assert_eq!(copy.login.password, "pw");
-        assert_eq!(copy.login.totp, original.login.totp);
-        assert_eq!(copy.login.uris, original.login.uris);
-        assert_eq!(copy.fields, original.fields);
-        assert_eq!(copy.notes, "note");
-        assert!(copy.reprompt);
-        assert_eq!(copy.login.passkeys, 0);
-        assert!(copy.login.passkey_details.is_empty());
-        assert!(copy.attachments.is_empty());
-        assert!(copy.password_history.is_empty());
-        assert!(copy.raw.is_null(), "no keys or JSON of the original reused");
-        assert!(copy.created.is_empty());
-    }
-
-    #[test]
-    fn clone_refuses_what_it_cannot_copy() {
-        let mut hidden = login();
-        hidden.view_password = false;
-        assert!(
-            clone_item(&hidden).is_none(),
-            "would reveal a hidden password"
-        );
-        let mut broken = login();
-        broken.unreadable = 1;
-        assert!(clone_item(&broken).is_none());
-        let other = core::Item::new(ItemKind::Other(9), None, None);
-        assert!(clone_item(&other).is_none());
-        let mut trashed = login();
-        trashed.deleted = true;
-        assert!(clone_item(&trashed).is_none());
-        assert_eq!(copy_name("  "), "Copy");
     }
 
     #[test]

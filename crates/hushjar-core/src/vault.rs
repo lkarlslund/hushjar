@@ -346,6 +346,55 @@ impl Item {
             self.password_history.truncate(5);
         }
     }
+
+    /// Whether an item can be copied into a new one. Not when its type
+    /// cannot be edited here, values could not be decrypted, or its
+    /// organisation hides its passwords (a copy would show them).
+    pub fn can_copy(&self) -> bool {
+        self.kind.editable() && self.unreadable == 0 && self.view_password && !self.deleted
+    }
+
+    /// A new item with the same type, values, folder and owner as this one,
+    /// named "<name> (copy)". Attachments, passkeys and password history
+    /// are not copied, and nothing of the original JSON is reused. `None`
+    /// when [`Item::can_copy`] says it cannot be copied.
+    pub fn copy(&self) -> Option<Item> {
+        if !self.can_copy() {
+            return None;
+        }
+        let mut copy = Self::new(
+            self.kind,
+            self.organization_id.clone(),
+            self.folder_id.clone(),
+        );
+        copy.collection_ids = self.collection_ids.clone();
+        copy.name = copy_name(&self.name);
+        copy.notes = self.notes.clone();
+        copy.favorite = self.favorite;
+        copy.reprompt = self.reprompt;
+        copy.login = Login {
+            username: self.login.username.clone(),
+            password: self.login.password.clone(),
+            totp: self.login.totp.clone(),
+            uris: self.login.uris.clone(),
+            ..Default::default()
+        };
+        copy.card = self.card.clone();
+        copy.identity = self.identity.clone();
+        copy.ssh_key = self.ssh_key.clone();
+        copy.fields = self.fields.clone();
+        Some(copy)
+    }
+}
+
+/// The name a copy of an item gets: "<name> (copy)", or "Copy" for a name
+/// that is only spaces.
+fn copy_name(name: &str) -> String {
+    if name.trim().is_empty() {
+        "Copy".into()
+    } else {
+        format!("{name} (copy)")
+    }
 }
 
 impl Drop for Item {
@@ -974,6 +1023,87 @@ mod tests {
             user: SymmetricKey::generate(),
             organizations: HashMap::new(),
         }
+    }
+
+    fn login() -> Item {
+        let mut item = Item::new(ItemKind::Login, Some("org".into()), Some("work".into()));
+        item.id = "abc".into();
+        item.name = "Mail".into();
+        item.notes = "note".into();
+        item.reprompt = true;
+        item.collection_ids = vec!["c1".into()];
+        item.login.username = "sam".into();
+        item.login.password = "pw".into();
+        item.login.totp = "JBSWY3DPEHPK3PXP".into();
+        item.login.uris = vec![Uri {
+            uri: "https://mail.example".into(),
+            match_type: Some(3),
+        }];
+        item.login.passkeys = 1;
+        item.login.passkey_details = vec![Passkey {
+            credential_id: "cred".into(),
+            ..Default::default()
+        }];
+        item.fields = vec![CustomField {
+            name: "PIN".into(),
+            value: "1234".into(),
+            kind: FieldType::Hidden,
+            linked_id: None,
+        }];
+        item.password_history = vec![PasswordEntry {
+            password: "old".into(),
+            last_used: "2026-01-01T00:00:00Z".into(),
+        }];
+        item.attachments = vec![Attachment {
+            id: "a1".into(),
+            file_name: "scan.pdf".into(),
+            size: 10,
+            size_name: "10 Bytes".into(),
+        }];
+        item.created = "2026-01-01T00:00:00Z".into();
+        item.raw = serde_json::json!({ "id": "abc", "key": "2.x|y|z" });
+        item
+    }
+
+    #[test]
+    fn copy_copies_values_but_not_identity_files_or_passkeys() {
+        let original = login();
+        let copy = original.copy().expect("copyable");
+        assert!(copy.is_new(), "a copy is a new item");
+        assert_eq!(copy.name, "Mail (copy)");
+        assert_eq!(copy.kind, ItemKind::Login);
+        assert_eq!(copy.organization_id.as_deref(), Some("org"));
+        assert_eq!(copy.folder_id.as_deref(), Some("work"));
+        assert_eq!(copy.collection_ids, vec!["c1".to_string()]);
+        assert_eq!(copy.login.username, "sam");
+        assert_eq!(copy.login.password, "pw");
+        assert_eq!(copy.login.totp, original.login.totp);
+        assert_eq!(copy.login.uris, original.login.uris);
+        assert_eq!(copy.fields, original.fields);
+        assert_eq!(copy.notes, "note");
+        assert!(copy.reprompt);
+        assert_eq!(copy.login.passkeys, 0);
+        assert!(copy.login.passkey_details.is_empty());
+        assert!(copy.attachments.is_empty());
+        assert!(copy.password_history.is_empty());
+        assert!(copy.raw.is_null(), "no keys or JSON of the original reused");
+        assert!(copy.created.is_empty());
+    }
+
+    #[test]
+    fn copy_refuses_what_it_cannot_copy() {
+        let mut hidden = login();
+        hidden.view_password = false;
+        assert!(hidden.copy().is_none(), "would reveal a hidden password");
+        let mut broken = login();
+        broken.unreadable = 1;
+        assert!(broken.copy().is_none());
+        let other = Item::new(ItemKind::Other(9), None, None);
+        assert!(other.copy().is_none());
+        let mut trashed = login();
+        trashed.deleted = true;
+        assert!(trashed.copy().is_none());
+        assert_eq!(copy_name("  "), "Copy");
     }
 
     #[test]
