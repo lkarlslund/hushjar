@@ -423,7 +423,11 @@ pub(crate) fn pick_where(
     keep: impl Fn(&ItemSummary) -> bool,
 ) -> Result<(Conn, ItemSummary), Error> {
     let (conn, open) = reading(ctx)?;
-    let mut items = conn.listing()?.items;
+    let listing = conn.listing()?;
+    let mut aliases = listing.aliases;
+    aliases.retain(|a| open.contains(&a.account));
+    let needle = &matching::current_id(&aliases, needle);
+    let mut items = listing.items;
     items.retain(|i| open.contains(&i.account) && keep(i));
     let found = matching::find(&items, needle);
     match found.as_slice() {

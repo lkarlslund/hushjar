@@ -273,6 +273,48 @@ fn archive_round_trip_and_saving_keeps_it() {
 }
 
 #[test]
+fn a_local_id_still_finds_the_item_after_its_upload() {
+    let Some(base) = server() else { return };
+    let mut a = account(&base, "ops-alias");
+    let s = &mut a.session;
+    let store = &a.store;
+    let local = s.save(store, &login("Made offline")).unwrap().id.clone();
+    s.sync(store).unwrap();
+
+    // The server chose its own ID; the local one leads to it.
+    let server_id = s.vault.resolve(&local).to_string();
+    assert_ne!(server_id, local);
+    assert!(s.vault.items.iter().all(|i| i.id != local));
+    let found = s.vault.item(&local).expect("found by its local ID").clone();
+    assert_eq!(found.id, server_id);
+    assert_eq!(found.name, "Made offline");
+
+    // Changes made with the local ID reach the server's record.
+    let mut edited = found.clone();
+    edited.id = local.clone();
+    edited.name = "Made offline, edited".into();
+    s.save(store, &edited).unwrap();
+    s.archive(store, &local).unwrap();
+    s.sync(store).unwrap();
+    let item = s.vault.item(&server_id).unwrap();
+    assert_eq!(item.name, "Made offline, edited");
+    assert!(item.archived);
+    assert_eq!(
+        s.vault
+            .items
+            .iter()
+            .filter(|i| i.name.starts_with("Made offline"))
+            .count(),
+        1
+    );
+
+    // The offline copy remembers the replacement.
+    let profile = a.store.profiles().pop().unwrap();
+    let offline = Session::unlock(&a.store, &profile, PASSWORD).unwrap();
+    assert_eq!(offline.vault.item(&local).unwrap().id, server_id);
+}
+
+#[test]
 fn passkeys_can_be_removed_one_at_a_time() {
     let Some(base) = server() else { return };
     let mut a = account(&base, "ops-passkeys");

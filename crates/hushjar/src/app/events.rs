@@ -36,6 +36,7 @@ pub(super) fn handle_account_event(win: &AppWindow, st: &Shared, id: &str, event
                     let key = a.profile.id.clone();
                     state.expanded.insert(key);
                 }
+                follow_replaced_ids(&mut state, index);
             }
             win.set_busy(false);
             refresh_tree(win, st);
@@ -95,6 +96,7 @@ pub(super) fn handle_account_event(win: &AppWindow, st: &Shared, id: &str, event
                         id: item.id.clone(),
                     };
                 }
+                follow_replaced_ids(&mut state, index);
             }
             win.set_busy(false);
             refresh_tree(win, st);
@@ -119,6 +121,7 @@ pub(super) fn handle_account_event(win: &AppWindow, st: &Shared, id: &str, event
                 a.view = Account::from_vault(&a.profile, &vault);
                 a.vault = Some(vault);
                 a.busy = false;
+                follow_replaced_ids(&mut state, index);
                 if let Shown::Item { account, id } = state.shown.clone()
                     && account == index
                     && state.item(account, &id).is_none()
@@ -149,6 +152,7 @@ pub(super) fn handle_account_event(win: &AppWindow, st: &Shared, id: &str, event
                 let a = &mut state.accounts[index];
                 a.view = Account::from_vault(&a.profile, &vault);
                 a.vault = Some(vault);
+                follow_replaced_ids(&mut state, index);
                 if let Shown::Item { account, id } = state.shown.clone()
                     && account == index
                     && state.item(account, &id).is_none()

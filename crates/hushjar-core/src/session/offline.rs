@@ -3,6 +3,10 @@
 use super::*;
 use serde::{Deserialize, Serialize};
 
+/// How many local-to-server ID replacements are remembered (see
+/// [`Vault::aliases`]): plenty for anyone still holding a local ID.
+const MAX_ALIASES: usize = 256;
+
 #[derive(Clone, Copy, Serialize, Deserialize, PartialEq)]
 pub(super) enum Action {
     Save,
@@ -85,6 +89,24 @@ fn replace(snapshot: &mut Value, table: &str, id: &str, row: &Value) {
     }
 }
 
+/// Remembers that the server gave the record created as `local` the ID
+/// `server`, keeping the newest [`MAX_ALIASES`] replacements.
+fn add_alias(aliases: &mut Vec<(String, String)>, local: &str, server: &str) {
+    if local == server || local.is_empty() || server.is_empty() {
+        return;
+    }
+    // Anything that pointed at the local ID now points at the server's.
+    for (_, to) in aliases.iter_mut() {
+        if to == local {
+            *to = server.to_string();
+        }
+    }
+    aliases.retain(|(from, _)| from != local);
+    aliases.push((local.to_string(), server.to_string()));
+    let extra = aliases.len().saturating_sub(MAX_ALIASES);
+    aliases.drain(..extra);
+}
+
 fn row<'a>(snapshot: &'a Value, table: &str, id: &str) -> Option<&'a Value> {
     field(snapshot, table)?
         .as_array()?
@@ -119,6 +141,7 @@ impl Session {
     pub(super) fn refresh_local(&mut self) {
         self.vault = vault::decrypt_sync(&self.local_snapshot(), &self.keys);
         self.vault.pending_changes = self.pending.len();
+        self.vault.aliases = self.aliases.iter().cloned().collect();
     }
 
     pub(super) fn queue(&mut self, store: &Store, mut change: Change) -> Result<(), SessionError> {
@@ -168,10 +191,9 @@ impl Session {
         } else {
             merged(&item.raw, &patch)
         };
-        self.queue(
-            store,
-            Change::new(action, id, item.raw.clone(), after, patch),
-        )
+        // The item's own ID: `id` may be a local one it has since lost.
+        let change = Change::new(action, &item.id, item.raw.clone(), after, patch);
+        self.queue(store, change)
     }
 
     pub(super) fn folder_action(
@@ -332,11 +354,18 @@ impl Session {
                 }
             };
             let old = self.pending.clone();
+            let old_aliases = self.aliases.clone();
             self.pending.remove(0);
             self.rebase(&change, &result);
+            if change.before.is_null()
+                && let Some(id) = field_str(&result, "id")
+            {
+                add_alias(&mut self.aliases, &change.id, id);
+            }
             let previous = std::mem::replace(&mut self.sync, remote.clone());
             if let Err(e) = self.persist(store) {
                 self.pending = old;
+                self.aliases = old_aliases;
                 self.sync = previous;
                 return Err(e);
             }
@@ -528,5 +557,47 @@ impl Session {
                 Ok(Value::Null)
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn pairs(list: &[(String, String)]) -> Vec<(&str, &str)> {
+        list.iter().map(|(a, b)| (a.as_str(), b.as_str())).collect()
+    }
+
+    #[test]
+    fn aliases_record_replacements_once_and_newest_last() {
+        let mut list = Vec::new();
+        add_alias(&mut list, "local-1", "server-1");
+        add_alias(&mut list, "same", "same");
+        add_alias(&mut list, "", "server-x");
+        add_alias(&mut list, "local-2", "server-2");
+        add_alias(&mut list, "local-1", "server-1b");
+        assert_eq!(
+            pairs(&list),
+            [("local-2", "server-2"), ("local-1", "server-1b")]
+        );
+    }
+
+    #[test]
+    fn a_replaced_target_is_followed() {
+        let mut list = Vec::new();
+        add_alias(&mut list, "a", "b");
+        add_alias(&mut list, "b", "c");
+        assert_eq!(pairs(&list), [("a", "c"), ("b", "c")]);
+    }
+
+    #[test]
+    fn only_the_newest_aliases_are_kept() {
+        let mut list = Vec::new();
+        for n in 0..MAX_ALIASES + 5 {
+            add_alias(&mut list, &format!("l{n}"), &format!("s{n}"));
+        }
+        assert_eq!(list.len(), MAX_ALIASES);
+        assert_eq!(list[0].0, "l5");
+        assert_eq!(list.last().unwrap().0, format!("l{}", MAX_ALIASES + 4));
     }
 }

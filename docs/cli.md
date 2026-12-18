@@ -327,7 +327,7 @@ An item whose organisation hides passwords from its members fails with
 
 | Command | Does |
 |---|---|
-| `add NAME [USER] [--type T] [--folder F] [--organization O --collection C..] [VALUES]` | adds an item |
+| `add NAME [USER] [--type T] [--folder F] [--organization O --collection C..] [VALUES]` | adds an item; prints its ID (with `--generate`: the password or public key instead) |
 | `edit NEEDLE [USER] [--folder F] [--name N] [--to-folder F] [VALUES]` | changes an item: what is given, nothing else |
 | `clone NEEDLE [USER] [--folder F] [--name N] [--to-folder F]` | makes a copy of an item as a new one; prints the new item's ID |
 | `remove NEEDLE [USER] [--folder F]` | moves the item to the trash |
@@ -377,6 +377,12 @@ PASSWORD is one of:
 - `--generate [--length N] [--no-symbols] [--only-numbers]
   [--nonconfusables] [--diceware]`: a new password, as `generate` makes it,
   printed on standard output.
+
+The ID `add` and `clone` print is the server's: they wait up to 5 seconds
+for the daemon to upload the new item, which it does at once when it can.
+When it cannot (offline, say), they print the ID the item has on this
+computer until then. That one keeps working with huja here after the
+upload too, for `get`, `edit` and every command that picks an item.
 
 Without PASSWORD, `add` makes a login without a password and `edit` keeps
 the password. A changed password goes into the item's password history.

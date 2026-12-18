@@ -61,6 +61,9 @@ pub(super) struct Extras {
     move_org: usize,
     move_checked: Vec<String>,
     move_busy: bool,
+    /// Saving a new item was refused because its organisation has no
+    /// collection ticked (see `owner.rs`).
+    pub(super) owner_error: bool,
     folder_busy: bool,
     /// The tree row to show once a folder rename or delete is done.
     folder_after: Option<String>,
@@ -68,6 +71,25 @@ pub(super) struct Extras {
     /// A protected private key waiting for its passphrase.
     ssh_pending: Option<Zeroizing<String>>,
     ssh_error: String,
+}
+
+impl Extras {
+    /// The item `old` of the account `profile` is now called `new` (its
+    /// upload gave it the server's ID): keep what was shown and answered.
+    pub(super) fn item_renamed(&mut self, profile: &str, old: &str, new: &str) {
+        let key = |id: &str| format!("item:{profile}:{id}");
+        if self.shown_key == key(old) {
+            self.shown_key = key(new);
+        }
+        for pair in [&mut self.verified, &mut self.verifying]
+            .into_iter()
+            .flatten()
+        {
+            if pair.0 == profile && pair.1 == old {
+                pair.1 = new.to_string();
+            }
+        }
+    }
 }
 
 /// Runs `f` on the UI thread, with the window and state, from any thread.
@@ -275,14 +297,7 @@ impl State {
         let Some(vault) = self.accounts.get(account).and_then(|a| a.vault.as_ref()) else {
             return vec![];
         };
-        let mut list: Vec<core::Collection> = vault
-            .collections
-            .iter()
-            .filter(|c| c.organization_id == organization && !c.read_only)
-            .cloned()
-            .collect();
-        list.sort_by_key(|c| c.name.to_lowercase());
-        list
+        super::owner::writable_collections(&vault.collections, organization)
     }
 
     /// The organisation the move card is about, for the shown item.
@@ -352,6 +367,7 @@ pub(super) fn render_extras(win: &AppWindow, st: &Shared) {
             x.reprompt_error.clear();
             x.move_mode = MoveMode::Closed;
             x.move_checked.clear();
+            x.owner_error = false;
             x.ssh_pending = None;
             x.ssh_error.clear();
             x.folder_after = None;
@@ -366,6 +382,7 @@ pub(super) fn render_extras(win: &AppWindow, st: &Shared) {
     let state = st.borrow();
     render_item_extras(&data, &state);
     render_move(&data, &state);
+    super::owner::render_owner(&data, &state);
     render_folder_extras(&data, &state);
 }
 
@@ -688,6 +705,7 @@ fn clone_shown(win: &AppWindow, st: &Shared, account: usize, id: &str) {
             account,
             id: new_id,
         };
+        settle_draft_owner(&mut state);
     }
     let type_index = ItemType::CREATABLE
         .iter()
@@ -1694,6 +1712,15 @@ pub(super) fn wire_extras(w: &AppWindow, state: &Shared) {
     on!(on_toggle_collection, |win, st, index: i32, on: bool| {
         toggle_collection(&win, st, index, on);
     });
+    on!(on_pick_owner, |win, st, index: i32| {
+        pick_owner(&win, st, index);
+    });
+    on!(
+        on_toggle_owner_collection,
+        |win, st, index: i32, on: bool| {
+            toggle_owner_collection(&win, st, index, on);
+        }
+    );
     on!(on_confirm_move, |win, st| {
         confirm_move(&win, st);
     });

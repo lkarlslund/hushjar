@@ -83,6 +83,19 @@ export global ItemExtras {
     callback confirm-move();
     callback cancel-move();
 
+    // The owner of a new item while editing it: "My vault" or an
+    // organisation, and that organisation's collections.
+    in property <bool> owner-visible;
+    in property <[string]> owners;
+    in property <int> owner-index;
+    in property <[CollectionChoice]> owner-collections;
+    // Whether the chosen owner is an organisation (its collections show).
+    in property <bool> owner-organization;
+    // Set when saving was refused because no collection is ticked.
+    in property <bool> owner-error;
+    callback pick-owner(int);
+    callback toggle-owner-collection(int, bool);
+
     // A folder shown in the right pane. Mode 1 edits, 2 confirms deleting.
     in property <bool> folder-actions;
     // The full name ("Work/Projects"), its last part, and where it sits.
@@ -471,6 +484,96 @@ export component PasskeysCard inherits ExtraCard {
     }
 }
 
+// A switch per collection, as the move card and the item editor show them.
+component CollectionList inherits VerticalLayout {
+    in property <[CollectionChoice]> choices;
+    in property <bool> enabled: true;
+    callback toggled(int, bool);
+    spacing: 10px;
+
+    for choice[i] in root.choices: HorizontalLayout {
+        spacing: 8px;
+        VerticalLayout {
+            alignment: center;
+            Toggle {
+                checked: choice.checked;
+                enabled: root.enabled;
+                toggled => { root.toggled(i, self.checked); }
+            }
+        }
+        Text {
+            text: choice.name;
+            vertical-alignment: center;
+            wrap: word-wrap;
+            color: Theme.text;
+            horizontal-stretch: 1;
+        }
+    }
+}
+
+// The owner of a new item, and its collections when an organisation owns it.
+export component OwnerRows inherits VerticalLayout {
+    // The width of the labels, so the controls line up with the folder's.
+    property <length> label-width: 72px;
+    spacing: 8px;
+
+    HorizontalLayout {
+        spacing: 8px;
+        Text {
+            text: "Owner";
+            min-width: root.label-width;
+            vertical-alignment: center;
+            font-size: Theme.small;
+            color: Theme.muted;
+            TouchArea {
+                Tooltip {
+                    text: @markdown("Who the item belongs to. An organisation item is shared with everyone who can see the collections you tick, and it cannot be moved back to your own vault.");
+                }
+            }
+        }
+        Picker {
+            horizontal-stretch: 1;
+            options: ItemExtras.owners;
+            current: ItemExtras.owner-index;
+            picked(index) => { ItemExtras.pick-owner(index); }
+        }
+    }
+
+    if ItemExtras.owner-organization: HorizontalLayout {
+        spacing: 8px;
+        VerticalLayout {
+            alignment: start;
+            Text {
+                height: 20px;
+                min-width: root.label-width;
+                text: "Collections";
+                vertical-alignment: center;
+                font-size: Theme.small;
+                color: ItemExtras.owner-error ? Theme.danger : Theme.muted;
+                TouchArea {
+                    Tooltip {
+                        text: @markdown("The organisation's collections the item goes in. Tick at least one.");
+                    }
+                }
+            }
+        }
+        VerticalLayout {
+            horizontal-stretch: 1;
+            spacing: 6px;
+            CollectionList {
+                spacing: 6px;
+                choices: ItemExtras.owner-collections;
+                toggled(i, on) => { ItemExtras.toggle-owner-collection(i, on); }
+            }
+            if ItemExtras.owner-error: Text {
+                text: "Tick at least one collection";
+                font-size: Theme.small;
+                color: Theme.danger;
+            }
+        }
+    }
+}
+
 // Picks an organisation and collections for a personal item, or changes an
 // organisation item's collections.
 export component MoveCard inherits Rectangle {
@@ -509,22 +612,10 @@ export component MoveCard inherits Rectangle {
             font-size: Theme.small;
             color: Theme.muted;
         }
-        for choice[i] in ItemExtras.collections: HorizontalLayout {
-            spacing: 8px;
-            VerticalLayout {
-                alignment: center;
-                Toggle {
-                    checked: choice.checked;
-                    enabled: !ItemExtras.move-busy;
-                    toggled => { ItemExtras.toggle-collection(i, self.checked); }
-                }
-            }
-            Text {
-                text: choice.name;
-                vertical-alignment: center;
-                color: Theme.text;
-                horizontal-stretch: 1;
-            }
+        CollectionList {
+            choices: ItemExtras.collections;
+            enabled: !ItemExtras.move-busy;
+            toggled(i, on) => { ItemExtras.toggle-collection(i, on); }
         }
         if ItemExtras.collections.length == 0: Hint {
             text: "There are no collections here you can add items to.";

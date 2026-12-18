@@ -971,6 +971,7 @@ pub(crate) mod tests {
                 folders: Vec::new(),
                 organizations: Vec::new(),
                 collections: Vec::new(),
+                aliases: Vec::new(),
             },
             now,
         );

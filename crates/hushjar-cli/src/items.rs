@@ -6,7 +6,6 @@ use std::time::{Duration, Instant};
 
 use hushjar_core::sshkey::{self, Algorithm};
 use hushjar_core::vault::{CustomField, FieldType, Item, ItemKind, Uri};
-use hushjar_daemon::daemon::ItemSummary;
 use hushjar_daemon::worker::{Command, Event};
 use zeroize::Zeroizing;
 
@@ -319,7 +318,12 @@ pub fn add(ctx: &Ctx, out: &mut impl Write, kind: ItemKind, values: &Values) -> 
     item.collection_ids = collections;
     let inputs = read_inputs(ctx, values)?;
     fill(out, &mut item, values, &inputs)?;
-    save(&conn, account, item)?;
+    let local = save(&conn, account, item)?;
+    // With --generate the password or public key is all it prints, so it
+    // can go straight into a file or variable.
+    if values.generate.is_none() {
+        writeln!(out, "{}", uploaded_id(&conn, account, &local))?;
+    }
     Ok(())
 }
 
@@ -373,77 +377,35 @@ pub(crate) fn clone_item(
         let listing = conn.listing()?;
         copy.folder_id = organize::folder_id(&listing, &found.account, wanted)?;
     }
-    // The IDs the account has before the copy, to tell it from the rest.
-    let before: Vec<String> = conn
-        .listing()?
-        .items
-        .iter()
-        .filter(|i| i.account == found.account)
-        .map(|i| i.id.clone())
-        .collect();
-    let (name, folder) = (copy.name.clone(), copy.folder_id.clone());
-    let queued = save(&conn, &found.account, copy)?;
-    let id = settled_id(
-        &conn,
-        &found.account,
-        &before,
-        &queued,
-        &name,
-        folder.as_deref(),
-    );
-    writeln!(out, "{id}")?;
+    let local = save(&conn, &found.account, copy)?;
+    writeln!(out, "{}", uploaded_id(&conn, &found.account, &local))?;
     Ok(())
 }
 
-/// The ID the saved copy has in the daemon's list. A new item first shows
-/// with a local ID, which the server's answer replaces once the change is
-/// sent; wait a short moment for that and report whichever ID the copy has
-/// then. The copy is the new item with `name`, in the folder `folder_id`.
-fn settled_id(
-    conn: &Conn,
-    account: &str,
-    before: &[String],
-    queued: &str,
-    name: &str,
-    folder_id: Option<&str>,
-) -> String {
-    let deadline = Instant::now() + Duration::from_secs(5);
-    let mut last = queued.to_string();
+/// How long `huja add` and `huja clone` wait for a new item's upload. The
+/// daemon sends a change within about two seconds when it can.
+const UPLOAD_WAIT: Duration = Duration::from_secs(5);
+
+/// The ID to report for a new item saved with the local ID `local`: the
+/// server's ID once the daemon has uploaded it, which takes a moment; the
+/// local ID when the upload does not happen in time (offline, say). Either
+/// keeps finding the item with huja, which knows which server ID replaced
+/// which local one.
+fn uploaded_id(conn: &Conn, account: &str, local: &str) -> String {
+    let deadline = Instant::now() + UPLOAD_WAIT;
     loop {
-        let Ok(listing) = conn.listing() else {
-            return last;
-        };
-        let mut fresh: Vec<&ItemSummary> = listing
-            .items
-            .iter()
-            .filter(|i| {
-                i.account == account && !i.deleted && i.name == name && !before.contains(&i.id)
-            })
-            .collect();
-        if !fresh.is_empty() {
-            // The folder's name, empty for no folder, to choose among
-            // several items with the same name.
-            let wanted = match &folder_id {
-                None => "",
-                Some(id) => listing
-                    .folders
-                    .iter()
-                    .find(|f| f.account == account && f.id == *id)
-                    .map_or("", |f| f.name.as_str()),
-            };
-            fresh.sort_by_key(|i| (i.folder != wanted, i.id.as_str()));
-            last = fresh[0].id.clone();
+        match conn.listing() {
+            Ok(listing) => {
+                if let Some(server) = listing.replaced(account, local) {
+                    return server.to_string();
+                }
+            }
+            Err(_) => return local.to_string(),
         }
-        // The local ID is gone once the server's answer has replaced it.
-        if !listing
-            .items
-            .iter()
-            .any(|i| i.account == account && i.id == queued)
-            || Instant::now() >= deadline
-        {
-            return last;
+        if Instant::now() >= deadline {
+            return local.to_string();
         }
-        std::thread::sleep(Duration::from_millis(250));
+        std::thread::sleep(Duration::from_millis(200));
     }
 }
 

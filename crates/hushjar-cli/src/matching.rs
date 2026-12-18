@@ -1,7 +1,7 @@
 //! Finding the item a command means, as rbw does: by ID, by name, or by the
 //! host of an address, narrowed by user name and folder.
 
-use hushjar_daemon::daemon::ItemSummary;
+use hushjar_daemon::daemon::{IdAlias, ItemSummary};
 
 use crate::args::Needle;
 
@@ -65,6 +65,16 @@ pub fn find<'a>(items: &'a [ItemSummary], needle: &Needle) -> Vec<&'a ItemSummar
             .filter(|i| i.uris.iter().any(|u| host(u).as_deref() == Some(&*wanted))),
         needle,
     )
+}
+
+/// `needle` with a local item ID that the server's ID has replaced (see
+/// `huja add` and `huja clone`) swapped for that server ID.
+pub fn current_id(aliases: &[IdAlias], needle: &Needle) -> Needle {
+    let mut needle = needle.clone();
+    if let Some(alias) = aliases.iter().find(|a| a.local == needle.needle) {
+        needle.needle = alias.server.clone();
+    }
+    needle
 }
 
 /// The items whose name, user, URIs or folder contain `term`, ignoring case.
@@ -159,6 +169,16 @@ pub(crate) mod tests {
     fn an_id_matches_exactly() {
         let items = sample();
         assert_eq!(ids(find(&items, &needle("id-3", None, None))), ["id-3"]);
+        // A local ID the server's has replaced finds the item too.
+        let aliases = [IdAlias {
+            account: "a".into(),
+            local: "local-3".into(),
+            server: "id-3".into(),
+        }];
+        let local = current_id(&aliases, &needle("local-3", None, None));
+        assert_eq!(ids(find(&items, &local)), ["id-3"]);
+        let other = current_id(&aliases, &needle("Mail", None, None));
+        assert_eq!(other.needle, "Mail");
         // A user that does not fit does not hide an exact ID.
         assert_eq!(
             ids(find(&items, &needle("id-3", Some("kim"), None))),
