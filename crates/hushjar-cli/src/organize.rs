@@ -198,7 +198,19 @@ pub(crate) fn organization_of_collections(
         } else {
             by_id
         };
-        match named.as_slice() {
+        // Several of that name in one organisation still name it; which
+        // collection is meant is find_collections' question.
+        let one_organization = named.iter().all(|c| {
+            named
+                .first()
+                .is_some_and(|f| f.organization == c.organization)
+        });
+        let named = if one_organization && !named.is_empty() {
+            &named[..1]
+        } else {
+            &named[..]
+        };
+        match named {
             [] => {
                 return Err(Error::msg(format!(
                     "no collection '{name}'; see huja collections"
@@ -702,5 +714,9 @@ mod tests {
         };
         assert!(message.contains("organisation"), "{message}");
         assert!(one(&["Nope"]).is_err());
+        // Two of a name in one organisation still name that organisation.
+        l.collections.push(collection("c6", "o1", "Team"));
+        let team = ["Team".to_string()];
+        assert_eq!(organization_of_collections(&l, "a", &team).unwrap(), "o1");
     }
 }
