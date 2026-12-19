@@ -3405,6 +3405,16 @@ mod tests {
     #[test]
     fn the_idle_lock_ignores_approvers() {
         let (store, dir) = store_with_account("always");
+        // The shortest lock time (a minute): an Instant cannot go back far
+        // on a computer that has just started (Windows counts from boot).
+        store
+            .write_settings(&serde_json::json!({"prefs": {"lock_after": 0}}))
+            .unwrap();
+        let idle = || {
+            Instant::now()
+                .checked_sub(Duration::from_secs(61))
+                .expect("up for over a minute")
+        };
         let (input, inputs) = channel();
         let mut dispatcher = Dispatcher::new(store, input, false);
         let locked = |inputs: &Receiver<Input>, wait: Duration| {
@@ -3426,7 +3436,7 @@ mod tests {
         dispatcher.connect(7, outbox, None);
         dispatcher.handle(7, Request::SubscribeApprover);
         dispatcher.accounts[0].known.vault = Some(Vault::default());
-        dispatcher.last_use = Instant::now() - Duration::from_secs(3600);
+        dispatcher.last_use = idle();
         dispatcher.lock_when_idle();
         assert!(locked(&inputs, Duration::from_secs(5)));
 
@@ -3434,7 +3444,7 @@ mod tests {
         let (outbox, _app_rx) = channel();
         dispatcher.connect(8, outbox, None);
         dispatcher.handle(8, Request::Subscribe);
-        dispatcher.last_use = Instant::now() - Duration::from_secs(3600);
+        dispatcher.last_use = idle();
         dispatcher.lock_when_idle();
         assert!(!locked(&inputs, Duration::from_millis(500)));
         let _ = std::fs::remove_dir_all(dir);
