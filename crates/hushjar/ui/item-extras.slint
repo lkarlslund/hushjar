@@ -895,7 +895,8 @@ export component SshKeyTools inherits ExtraCard {
         spacing: 8px;
         Picker {
             width: 210px;
-            options: ["Ed25519 (recommended)", "RSA 3072", "RSA 4096", "RSA 2048"];
+            // In the order of ALGORITHMS in app/extras.rs.
+            options: ["Ed25519 (recommended)", "RSA 3072", "RSA 4096", "RSA 2048", "ECDSA P-256", "ECDSA P-384", "ECDSA P-521"];
             current: ItemExtras.ssh-algorithm;
             enabled: !ItemExtras.ssh-busy;
             picked(index) => { ItemExtras.ssh-algorithm = index; }

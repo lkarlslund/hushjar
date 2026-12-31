@@ -24,12 +24,16 @@ const MAX_ATTACHMENT: u64 = hushjar_core::api::MAX_FILE_BYTES as u64;
 /// The largest file read as an SSH private key.
 const MAX_KEY_FILE: u64 = 64 * 1024;
 
-/// The key types in the order the SSH key tools list them.
-const ALGORITHMS: [Algorithm; 4] = [
+/// The key types in the order the generator's pick list shows them
+/// (`SshKeyTools` in item-extras.slint).
+const ALGORITHMS: [Algorithm; 7] = [
     Algorithm::Ed25519,
     Algorithm::Rsa3072,
     Algorithm::Rsa4096,
     Algorithm::Rsa2048,
+    Algorithm::EcdsaP256,
+    Algorithm::EcdsaP384,
+    Algorithm::EcdsaP521,
 ];
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

@@ -367,7 +367,7 @@ VALUES are options for the item's type; others fail. For every type:
 | note | only the options for every type |
 | card | `--cardholder NAME`, `--brand B`, `--exp-month M`, `--exp-year Y`, `--number-stdin`, `--code-stdin` |
 | identity | `--title`, `--first-name`, `--middle-name`, `--last-name`, `--username`, `--company`, `--email`, `--phone`, `--address1`, `--address2`, `--address3`, `--city`, `--state`, `--postal-code`, `--country` (each with a value; `""` clears it), `--ssn-stdin`, `--passport-number-stdin`, `--license-number-stdin` |
-| ssh-key | `--generate [--key-type ed25519\|rsa-2048\|rsa-3072\|rsa-4096]` (a new key, Ed25519 by default; its public key is printed), or `--private-key-stdin [--passphrase-stdin]` (an OpenSSH or PKCS#8 private key, Ed25519 or RSA; the public key and fingerprint follow from it) |
+| ssh-key | `--generate [--key-type ed25519\|ecdsa-256\|ecdsa-384\|ecdsa-521\|rsa-2048\|rsa-3072\|rsa-4096]` (a new key, Ed25519 by default, `ecdsa` is `ecdsa-256`; its public key is printed), or `--private-key-stdin [--passphrase-stdin]` (a private key: OpenSSH; PEM as PKCS#8, PKCS#1 `RSA PRIVATE KEY`, `EC PRIVATE KEY` or `DSA PRIVATE KEY`, including OpenSSL's older encrypted forms; or PuTTY `.ppk`, versions 2 and 3. RSA of 1024 bits or more, ECDSA P-256, P-384 or P-521, Ed25519, or 1024-bit DSA; security-key `sk-` keys are not supported yet. It is stored unencrypted in OpenSSH form, and the public key and fingerprint follow from it) |
 
 A new SSH key needs `--generate` or `--private-key-stdin`.
 
