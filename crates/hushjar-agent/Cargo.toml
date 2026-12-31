@@ -16,7 +16,10 @@ workspace = true
 # RustCrypto generation as the rest of the workspace (rsa 0.10, sha2 0.11,
 # rand_core 0.10). The stable 0.6 line would pull in rsa 0.9 and sha2 0.10 as
 # well. Pinned exactly because release candidates may break between versions.
-ssh-key = { version = "=0.7.0-rc.12", default-features = false, features = ["std", "ed25519", "p256", "p384", "p521", "rsa"] }
+# "dsa" adds ssh-dss keys; "sha1" is what lets an RSA key make the SHA-1
+# `ssh-rsa` signature old servers ask for (ssh-key signs `Rsa { hash: None }`
+# with PKCS#1 v1.5 SHA-1, src/signature.rs:715).
+ssh-key = { version = "=0.7.0-rc.12", default-features = false, features = ["std", "ed25519", "p256", "p384", "p521", "rsa", "dsa", "sha1"] }
 # ssh-key turns off rsa's default features. "getrandom" makes RSA signing use
 # blinding; without it rsa signs unblinded.
 rsa = { version = "0.10.0", default-features = false, features = ["std", "getrandom"] }
@@ -46,5 +49,8 @@ widestring = "1.0.2"
 
 [dev-dependencies]
 getrandom = { version = "0.4", features = ["sys_rng"] }
+# Only to make a 512-bit RSA key for the size-limit test: the checked
+# generator refuses anything below 1024 bits.
+rsa = { version = "0.10.0", default-features = false, features = ["std", "getrandom", "hazmat"] }
 # Only to make a passphrase-protected key in a test.
 ssh-key = { version = "=0.7.0-rc.12", default-features = false, features = ["encryption"] }

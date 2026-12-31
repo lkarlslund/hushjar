@@ -39,7 +39,10 @@ fn rng() -> UnwrapErr<getrandom::SysRng> {
 struct TestKeys {
     ed25519: PrivateKey,
     ecdsa: PrivateKey,
+    ecdsa_384: PrivateKey,
     rsa: PrivateKey,
+    rsa_1024: PrivateKey,
+    dsa: PrivateKey,
 }
 
 /// Keys are generated once per test binary: RSA generation is slow in debug
@@ -47,20 +50,18 @@ struct TestKeys {
 fn test_keys() -> &'static TestKeys {
     static KEYS: OnceLock<TestKeys> = OnceLock::new();
     KEYS.get_or_init(|| {
-        let ed25519 = PrivateKey::random(&mut rng(), Algorithm::Ed25519).unwrap();
-        let ecdsa = PrivateKey::random(
-            &mut rng(),
-            Algorithm::Ecdsa {
-                curve: EcdsaCurve::NistP256,
-            },
-        )
-        .unwrap();
-        let rsa = RsaKeypair::random(&mut rng(), 2048).unwrap();
-        let rsa = PrivateKey::new(KeypairData::from(rsa), "rsa").unwrap();
+        let ecdsa = |curve| PrivateKey::random(&mut rng(), Algorithm::Ecdsa { curve }).unwrap();
+        let rsa = |bits| {
+            let rsa = RsaKeypair::random(&mut rng(), bits).unwrap();
+            PrivateKey::new(KeypairData::from(rsa), "rsa").unwrap()
+        };
         TestKeys {
-            ed25519,
-            ecdsa,
-            rsa,
+            ed25519: PrivateKey::random(&mut rng(), Algorithm::Ed25519).unwrap(),
+            ecdsa: ecdsa(EcdsaCurve::NistP256),
+            ecdsa_384: ecdsa(EcdsaCurve::NistP384),
+            rsa: rsa(2048),
+            rsa_1024: rsa(1024),
+            dsa: PrivateKey::random(&mut rng(), Algorithm::Dsa).unwrap(),
         }
     })
 }
@@ -281,13 +282,22 @@ fn start(dir: &TempDir, keys: Arc<Keys>, approver: Arc<Recorder>) -> Agent {
     Agent::start(&dir.socket(), keys, approver).unwrap()
 }
 
+/// Every key type OpenSSH's own tools still read, so the interoperability
+/// test covers them all. DSA is served by the agent but OpenSSH 10.6 no
+/// longer parses `ssh-dss` at all, so it has its own source below.
 fn all_keys() -> Arc<Keys> {
     let keys = test_keys();
     Keys::with(vec![
         agent_key("ed25519", &keys.ed25519),
         agent_key("ecdsa", &keys.ecdsa),
+        agent_key("ecdsa-384", &keys.ecdsa_384),
         agent_key("rsa", &keys.rsa),
+        agent_key("rsa-1024", &keys.rsa_1024),
     ])
+}
+
+fn dsa_key() -> Arc<Keys> {
+    Keys::with(vec![agent_key("dsa", &test_keys().dsa)])
 }
 
 // ---------------------------------------------------------------------------
@@ -301,24 +311,41 @@ fn lists_signs_denies_and_rejects_unknown_keys() {
     let agent = start(&dir, all_keys(), Arc::clone(&approver));
     let mut client = Client::connect(agent.socket_path());
 
-    // List: all three keys, with their names as comments.
+    // List: every key, with its name as the comment.
     let listed = client.list();
     assert_eq!(
         listed,
         vec![
             (blob(&keys.ed25519), "ed25519 key".to_string()),
             (blob(&keys.ecdsa), "ecdsa key".to_string()),
+            (blob(&keys.ecdsa_384), "ecdsa-384 key".to_string()),
             (blob(&keys.rsa), "rsa key".to_string()),
+            (blob(&keys.rsa_1024), "rsa-1024 key".to_string()),
         ]
     );
 
-    // Sign and verify with each key.
+    // Sign and verify with each key, with every flag combination it accepts.
     let data = b"some data to sign";
-    for (id, key, flags) in [
-        ("ed25519", &keys.ed25519, 0),
-        ("ecdsa", &keys.ecdsa, 0),
-        ("rsa", &keys.rsa, RSA_SHA2_256),
-        ("rsa", &keys.rsa, RSA_SHA2_512),
+    for (id, key, flags, hash) in [
+        ("ed25519", &keys.ed25519, 0, None),
+        ("ecdsa", &keys.ecdsa, 0, None),
+        ("ecdsa-384", &keys.ecdsa_384, 0, None),
+        ("rsa", &keys.rsa, 0, None),
+        ("rsa", &keys.rsa, RSA_SHA2_256, Some(HashAlg::Sha256)),
+        ("rsa", &keys.rsa, RSA_SHA2_512, Some(HashAlg::Sha512)),
+        ("rsa-1024", &keys.rsa_1024, 0, None),
+        (
+            "rsa-1024",
+            &keys.rsa_1024,
+            RSA_SHA2_256,
+            Some(HashAlg::Sha256),
+        ),
+        (
+            "rsa-1024",
+            &keys.rsa_1024,
+            RSA_SHA2_512,
+            Some(HashAlg::Sha512),
+        ),
     ] {
         let signature = client.sign(&blob(key), data, flags).expect("signed");
         verify(key, data, &signature);
@@ -336,47 +363,37 @@ fn lists_signs_denies_and_rejects_unknown_keys() {
         assert_eq!(request.host, None);
         assert!(!request.forwarded);
         assert_eq!(request.purpose, SignPurpose::Other);
-        if flags == RSA_SHA2_256 {
-            assert_eq!(
-                signature.algorithm(),
-                Algorithm::Rsa {
-                    hash: Some(HashAlg::Sha256)
-                }
-            );
-        }
-        if flags == RSA_SHA2_512 {
-            assert_eq!(
-                signature.algorithm(),
-                Algorithm::Rsa {
-                    hash: Some(HashAlg::Sha512)
-                }
-            );
-        }
+        let expected = match hash {
+            Some(hash) => Algorithm::Rsa { hash: Some(hash) },
+            None if key.algorithm() == Algorithm::Rsa { hash: None } => {
+                Algorithm::Rsa { hash: None }
+            }
+            None => key.algorithm(),
+        };
+        assert_eq!(signature.algorithm(), expected, "{id} flag {flags}");
     }
-    assert_eq!(approver.count(), 4);
+    assert_eq!(approver.count(), 9);
 
     // Flags that do not fit the key are refused without asking.
-    assert!(
-        client.sign(&blob(&keys.rsa), data, 0).is_none(),
-        "ssh-rsa SHA-1"
-    );
     assert!(client.sign(&blob(&keys.rsa), data, 6).is_none());
+    assert!(client.sign(&blob(&keys.rsa), data, 1).is_none());
     assert!(client.sign(&blob(&keys.ed25519), data, 2).is_none());
-    assert_eq!(approver.count(), 4);
+    assert!(client.sign(&blob(&keys.ecdsa_384), data, 4).is_none());
+    assert_eq!(approver.count(), 9);
 
     // An unknown key is refused without asking.
     let other = PrivateKey::random(&mut rng(), Algorithm::Ed25519).unwrap();
     assert!(client.sign(&blob(&other), data, 0).is_none());
-    assert_eq!(approver.count(), 4);
+    assert_eq!(approver.count(), 9);
 
     // Denied.
     approver.allow.store(false, Ordering::SeqCst);
     assert!(client.sign(&blob(&keys.ed25519), data, 0).is_none());
-    assert_eq!(approver.count(), 5);
+    assert_eq!(approver.count(), 10);
 
     // Empty data is refused.
     assert!(client.sign(&blob(&keys.ed25519), b"", 0).is_none());
-    assert_eq!(approver.count(), 5);
+    assert_eq!(approver.count(), 10);
 }
 
 #[test]
@@ -401,7 +418,7 @@ fn refuses_key_management_lock_and_unknown_requests() {
         assert_eq!(client.request(&message), Some(vec![FAILURE]), "{message:?}");
     }
     // The connection still works afterwards.
-    assert_eq!(client.list().len(), 3);
+    assert_eq!(client.list().len(), 5);
 }
 
 #[test]
@@ -569,7 +586,7 @@ fn concurrent_connections_wait_independently() {
     }
     let mut client = Client::connect(agent.socket_path());
     assert!(client.sign(&blob(&keys.ecdsa), b"two", 0).is_some());
-    assert_eq!(client.list().len(), 3);
+    assert_eq!(client.list().len(), 5);
     slow.release.store(true, Ordering::SeqCst);
     assert!(blocked.join().unwrap());
 }
@@ -602,7 +619,7 @@ fn socket_permissions_stale_socket_and_stop() {
 
     // Stopping closes open connections and removes the socket.
     let mut client = Client::connect(&socket);
-    assert_eq!(client.list().len(), 3);
+    assert_eq!(client.list().len(), 5);
     agent.stop();
     assert!(!socket.exists());
     assert_eq!(client.request(&[11]), None);
@@ -684,7 +701,9 @@ fn openssh_tools_list_and_sign() {
     for (id, key) in [
         ("ed25519", &keys.ed25519),
         ("ecdsa", &keys.ecdsa),
+        ("ecdsa-384", &keys.ecdsa_384),
         ("rsa", &keys.rsa),
+        ("rsa-1024", &keys.rsa_1024),
     ] {
         let public = PublicKey::new(key.public_key().key_data().clone(), format!("{id} key"));
         let line = public.to_openssh().unwrap();
@@ -706,7 +725,9 @@ fn openssh_tools_list_and_sign() {
     for (id, key) in [
         ("ed25519", &keys.ed25519),
         ("ecdsa", &keys.ecdsa),
+        ("ecdsa-384", &keys.ecdsa_384),
         ("rsa", &keys.rsa),
+        ("rsa-1024", &keys.rsa_1024),
     ] {
         let public_file = dir.0.join(format!("{id}.pub"));
         fs::write(&public_file, key.public_key().to_openssh().unwrap() + "\n").unwrap();
@@ -818,6 +839,94 @@ impl Drop for ChildGuard {
     }
 }
 
+/// The current user name, as `ssh` logs in.
+fn user() -> String {
+    String::from_utf8(Command::new("id").arg("-un").output().unwrap().stdout)
+        .unwrap()
+        .trim()
+        .to_string()
+}
+
+/// A local sshd on a random port that accepts the given authorized key lines.
+struct Sshd {
+    port: u16,
+    fingerprint: String,
+    _guard: ChildGuard,
+}
+
+impl Sshd {
+    /// Starts it in `dir`; `extra_config` goes at the end of the config file.
+    /// `None` when sshd did not come up.
+    fn start(
+        dir: &TempDir,
+        sshd: &Path,
+        authorized_keys: &str,
+        extra_config: &str,
+    ) -> Option<Sshd> {
+        let base = dir.0.display().to_string();
+        let host = PrivateKey::random(&mut rng(), Algorithm::Ed25519).unwrap();
+        let host_file = dir.0.join("host_key");
+        host.write_openssh_file(&host_file, LineEnding::LF).unwrap();
+        fs::write(dir.0.join("authorized_keys"), authorized_keys).unwrap();
+        let port = std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        fs::write(
+            dir.0.join("known_hosts"),
+            format!(
+                "[127.0.0.1]:{port} {}\n",
+                host.public_key().to_openssh().unwrap()
+            ),
+        )
+        .unwrap();
+        fs::write(
+            dir.0.join("sshd_config"),
+            format!(
+                "Port {port}\nListenAddress 127.0.0.1\nHostKey {base}/host_key\nPidFile none\n\
+                 UsePAM no\nStrictModes no\nAuthorizedKeysFile {base}/authorized_keys\n\
+                 PasswordAuthentication no\nKbdInteractiveAuthentication no\n\
+                 PubkeyAuthentication yes\nAllowAgentForwarding yes\nLogLevel ERROR\n{extra_config}"
+            ),
+        )
+        .unwrap();
+        let guard = ChildGuard(
+            Command::new(sshd)
+                .args(["-D", "-e", "-f"])
+                .arg(dir.0.join("sshd_config"))
+                .stdin(std::process::Stdio::null())
+                .spawn()
+                .unwrap(),
+        );
+        let ready = (0..100).any(|_| {
+            std::thread::sleep(Duration::from_millis(50));
+            std::net::TcpStream::connect(("127.0.0.1", port)).is_ok()
+        });
+        if !ready {
+            return None;
+        }
+        Some(Sshd {
+            port,
+            fingerprint: host.public_key().fingerprint(HashAlg::Sha256).to_string(),
+            _guard: guard,
+        })
+    }
+
+    /// The `ssh` options both login tests use: this port, the `known_hosts`
+    /// file written above, and a single identity the agent must hold.
+    fn ssh_options(&self, dir: &TempDir, identity: &Path) -> String {
+        let base = dir.0.display().to_string();
+        format!(
+            "-F /dev/null -p {} -o BatchMode=yes -o ConnectTimeout=10 \
+             -o UserKnownHostsFile={base}/known_hosts -o GlobalKnownHostsFile=/dev/null \
+             -o StrictHostKeyChecking=yes -o IdentitiesOnly=yes -o IdentityFile={}",
+            self.port,
+            identity.display()
+        )
+    }
+}
+
 #[test]
 fn openssh_login_reports_host_and_forwarding() {
     let (Some(sshd), Some(ssh)) = (tool("sshd"), tool("ssh")) else {
@@ -829,69 +938,25 @@ fn openssh_login_reports_host_and_forwarding() {
     let approver = Recorder::new(true);
     let agent = start(&dir, all_keys(), Arc::clone(&approver));
     let socket = agent.socket_path().to_path_buf();
-    let base = dir.0.display().to_string();
 
-    let host = PrivateKey::random(&mut rng(), Algorithm::Ed25519).unwrap();
-    let host_file = dir.0.join("host_key");
-    host.write_openssh_file(&host_file, LineEnding::LF).unwrap();
-    let host_fingerprint = host.public_key().fingerprint(HashAlg::Sha256).to_string();
     let user_pub = dir.0.join("user.pub");
     fs::write(
         &user_pub,
         keys.ed25519.public_key().to_openssh().unwrap() + "\n",
     )
     .unwrap();
-    fs::copy(&user_pub, dir.0.join("authorized_keys")).unwrap();
-
-    let port = std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port();
-    fs::write(
-        dir.0.join("known_hosts"),
-        format!(
-            "[127.0.0.1]:{port} {}\n",
-            host.public_key().to_openssh().unwrap()
-        ),
-    )
-    .unwrap();
-    fs::write(
-        dir.0.join("sshd_config"),
-        format!(
-            "Port {port}\nListenAddress 127.0.0.1\nHostKey {base}/host_key\nPidFile none\n\
-             UsePAM no\nStrictModes no\nAuthorizedKeysFile {base}/authorized_keys\n\
-             PasswordAuthentication no\nKbdInteractiveAuthentication no\n\
-             PubkeyAuthentication yes\nAllowAgentForwarding yes\nLogLevel ERROR\n"
-        ),
-    )
-    .unwrap();
-    let _sshd = ChildGuard(
-        Command::new(&sshd)
-            .args(["-D", "-e", "-f"])
-            .arg(dir.0.join("sshd_config"))
-            .stdin(std::process::Stdio::null())
-            .spawn()
-            .unwrap(),
-    );
-    let ready = (0..100).any(|_| {
-        std::thread::sleep(Duration::from_millis(50));
-        std::net::TcpStream::connect(("127.0.0.1", port)).is_ok()
-    });
-    if !ready {
+    let Some(server) = Sshd::start(
+        &dir,
+        &sshd,
+        &(keys.ed25519.public_key().to_openssh().unwrap() + "\n"),
+        "",
+    ) else {
         println!("SKIPPED openssh_login_reports_host_and_forwarding: sshd did not start");
         return;
-    }
-
-    let ssh_options = format!(
-        "-F /dev/null -p {port} -o BatchMode=yes -o ConnectTimeout=10 \
-         -o UserKnownHostsFile={base}/known_hosts -o GlobalKnownHostsFile=/dev/null \
-         -o StrictHostKeyChecking=yes -o IdentitiesOnly=yes -o IdentityFile={base}/user.pub"
-    );
-    let user = String::from_utf8(Command::new("id").arg("-un").output().unwrap().stdout)
-        .unwrap()
-        .trim()
-        .to_string();
+    };
+    let host_fingerprint = server.fingerprint.clone();
+    let ssh_options = server.ssh_options(&dir, &user_pub);
+    let user = user();
 
     // Log in through the agent, then (with forwarding) log in again from the
     // "remote" side through the forwarded agent.
@@ -925,5 +990,98 @@ fn openssh_login_reports_host_and_forwarding() {
     assert_eq!(
         forwarded.host.as_ref().unwrap().fingerprint,
         host_fingerprint
+    );
+}
+
+/// OpenSSH 10.6 no longer parses `ssh-dss` at all, so the DSA key is driven
+/// through the agent protocol instead of OpenSSH's tools.
+#[test]
+fn signs_dsa_keys() {
+    let keys = test_keys();
+    let dir = TempDir::new();
+    let approver = Recorder::new(true);
+    let agent = start(&dir, dsa_key(), Arc::clone(&approver));
+    let mut client = Client::connect(agent.socket_path());
+
+    assert_eq!(
+        client.list(),
+        vec![(blob(&keys.dsa), "dsa key".to_string())]
+    );
+
+    let data = b"some data to sign";
+    let signature = client.sign(&blob(&keys.dsa), data, 0).expect("signed");
+    assert_eq!(signature.algorithm(), Algorithm::Dsa);
+    assert_eq!(
+        signature.as_bytes().len(),
+        40,
+        "two 20-byte components (RFC 4253 §6.6)"
+    );
+    verify(&keys.dsa, data, &signature);
+    let request = approver.last();
+    assert_eq!(request.key_id, "dsa");
+    assert_eq!(request.purpose, SignPurpose::Other);
+
+    // The RSA flags do not fit a DSA key.
+    assert!(client.sign(&blob(&keys.dsa), data, RSA_SHA2_256).is_none());
+    assert!(client.sign(&blob(&keys.dsa), data, RSA_SHA2_512).is_none());
+    assert_eq!(approver.count(), 1);
+}
+
+/// Servers that do not offer `rsa-sha2-256`/`rsa-sha2-512` get sign flags 0
+/// from the client, which means the SHA-1 `ssh-rsa` signature. This sshd
+/// accepts only `ssh-rsa`, so the login cannot succeed unless the agent makes
+/// that signature and OpenSSH accepts it. The key is 1024 bits, the smallest
+/// size `ssh-keygen` makes.
+#[test]
+fn openssh_login_with_sha1_rsa() {
+    let (Some(sshd), Some(ssh)) = (tool("sshd"), tool("ssh")) else {
+        println!("SKIPPED openssh_login_with_sha1_rsa: sshd or ssh is not installed");
+        return;
+    };
+    let keys = test_keys();
+    let dir = TempDir::new();
+    let approver = Recorder::new(true);
+    let agent = start(&dir, all_keys(), Arc::clone(&approver));
+
+    let user_pub = dir.0.join("rsa-1024.pub");
+    fs::write(
+        &user_pub,
+        keys.rsa_1024.public_key().to_openssh().unwrap() + "\n",
+    )
+    .unwrap();
+    let Some(server) = Sshd::start(
+        &dir,
+        &sshd,
+        &(keys.rsa_1024.public_key().to_openssh().unwrap() + "\n"),
+        "PubkeyAcceptedAlgorithms ssh-rsa\n",
+    ) else {
+        println!("SKIPPED openssh_login_with_sha1_rsa: sshd did not start");
+        return;
+    };
+
+    let output = Command::new(&ssh)
+        .args(server.ssh_options(&dir, &user_pub).split(' '))
+        .arg("-o")
+        .arg("PubkeyAcceptedAlgorithms=ssh-rsa")
+        .arg(format!("{}@127.0.0.1", user()))
+        .arg("echo sha1-ok")
+        .env("SSH_AUTH_SOCK", agent.socket_path())
+        .stdin(std::process::Stdio::null())
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "ssh with ssh-rsa: {}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "sha1-ok");
+
+    let request = approver.last();
+    assert_eq!(request.key_id, "rsa-1024");
+    assert_eq!(request.purpose, SignPurpose::Login { user: user() });
+    assert_eq!(
+        request.host.as_ref().unwrap().fingerprint,
+        server.fingerprint
     );
 }
