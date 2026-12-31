@@ -40,8 +40,9 @@ pub enum Algorithm {
 /// The first line of an OpenSSH private key file.
 const OPENSSH_BEGIN: &str = "-----BEGIN OPENSSH PRIVATE KEY-----"; // privacy:allow (PEM format marker, not a key)
 
-/// RSA keys shorter than this are refused.
+/// RSA key sizes accepted: OpenSSH's range, which the agent serves.
 const MIN_RSA_BITS: u32 = 1024;
+const MAX_RSA_BITS: u32 = 16384;
 
 #[derive(Debug, Error, PartialEq, Eq)]
 pub enum SshKeyError {
@@ -57,6 +58,8 @@ pub enum SshKeyError {
     SecurityKey,
     #[error("RSA keys shorter than 1024 bits are not supported")]
     TooShort,
+    #[error("RSA keys longer than 16384 bits are not supported")]
+    TooLong,
     #[error("only 1024-bit DSA keys can be used with SSH")]
     DsaSize,
     #[error("the key is encrypted in a way Hushjar cannot read")]
@@ -172,6 +175,9 @@ fn checked(data: KeypairData) -> Result<KeypairData, SshKeyError> {
             let key = rsa::PrivateKey::try_from(k).map_err(|_| SshKeyError::Unreadable)?;
             if key.n().bit_width_vartime() < MIN_RSA_BITS {
                 return Err(SshKeyError::TooShort);
+            }
+            if key.n().bit_width_vartime() > MAX_RSA_BITS {
+                return Err(SshKeyError::TooLong);
             }
             RsaKeypair::try_from(&key)
                 .map(KeypairData::from)

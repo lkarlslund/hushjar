@@ -13,12 +13,11 @@ use crate::proto::{SSH_AGENT_RSA_SHA2_256, SSH_AGENT_RSA_SHA2_512};
 /// Largest private key text accepted (VaultGoblin
 /// `internal/sshagent/key.go:22`).
 const MAX_PRIVATE_KEY_LEN: usize = 64 << 10;
-/// RSA modulus sizes accepted. The lower bound is OpenSSH's own minimum
-/// (`ssh-keygen -t rsa -b 1024` is accepted), so keys the OpenSSH tools can
-/// make are all servable; 1024-bit RSA is weak and only exists for old
-/// vault entries.
+/// RSA modulus sizes accepted: OpenSSH's own range (`ssh-keygen -t rsa -b`
+/// takes 1024 to 16384), so every RSA key the OpenSSH tools make is
+/// servable. 1024-bit RSA is weak and only exists for old vault entries.
 const RSA_MIN_BITS: usize = 1024;
-const RSA_MAX_BITS: usize = 8192;
+const RSA_MAX_BITS: usize = 16384;
 /// DSA parameter sizes accepted. An `ssh-dss` signature is two fixed 20-byte
 /// components (RFC 4253 §6.6), so only the 1024-bit p / 160-bit q pair can be
 /// signed with; it is also the only size OpenSSH ever used for DSA.

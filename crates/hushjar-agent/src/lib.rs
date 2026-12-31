@@ -46,7 +46,7 @@ pub use zeroize::Zeroizing;
 /// An SSH key the app offers to the agent.
 ///
 /// Supported key types are Ed25519, ECDSA (P-256, P-384, P-521), RSA (1024 to
-/// 8192 bits, with `rsa-sha2-256`, `rsa-sha2-512` and the SHA-1 `ssh-rsa`
+/// 16384 bits, with `rsa-sha2-256`, `rsa-sha2-512` and the SHA-1 `ssh-rsa`
 /// signature) and DSA (`ssh-dss`, 1024-bit p / 160-bit q). Keys of other
 /// types, keys protected by a passphrase and keys that fail to parse are left
 /// out of listings and cannot sign.
