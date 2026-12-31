@@ -148,8 +148,9 @@ the Bitwarden desktop app and VaultGoblin's existing agent
   OpenSSH named pipe on Windows. Settings show the line to set
   `SSH_AUTH_SOCK`, and can install it in `~/.config/environment.d`.
 - **Which keys:** each SSH key item has a **Use in SSH agent** switch. Only
-  switched-on keys from unlocked accounts are listed. Ed25519, ECDSA and RSA
-  (SHA-2 signatures) are supported.
+  switched-on keys from unlocked accounts are listed. Ed25519, ECDSA (P-256,
+  P-384, P-521), RSA (1024 to 8192 bits; SHA-2 signatures, and SHA-1
+  `ssh-rsa` for servers that ask for it) and DSA are supported.
 - **Approval setting:** each key has **Ask: every time** or **Ask: first time**.
   The default is **first time**, with a global default in Settings.
   - **First time:** the first signing request after the account is unlocked
