@@ -1694,6 +1694,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "dsa"
+version = "0.7.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5c8573b60d07b5b5cecadc1f978c9b71d5504151e703cbb0439ee4ad301338f3"
+dependencies = [
+ "crypto-bigint 0.7.11",
+ "crypto-common 0.2.2",
+ "crypto-primes",
+ "der 0.8.3",
+ "digest 0.11.3",
+ "pkcs8 0.11.0",
+ "rfc6979 0.6.0",
+ "sha2 0.11.2",
+ "signature 3.0.0",
+ "zeroize",
+]
+
+[[package]]
 name = "dtor"
 version = "0.8.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2643,15 +2661,21 @@ dependencies = [
  "base64 0.23.1",
  "cbc 0.2.1",
  "csv",
+ "des",
+ "dsa",
  "ed25519-dalek",
  "getrandom 0.4.3",
  "hkdf 0.13.0",
  "hmac 0.13.0",
+ "md-5",
  "p256 0.14.0",
+ "p384",
+ "p521",
  "pbkdf2",
  "pkcs8 0.11.0",
  "rmpv",
  "rsa",
+ "sec1 0.8.1",
  "serde",
  "serde_json",
  "sha1",
@@ -3745,6 +3769,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "md-5"
+version = "0.11.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "69b6441f590336821bb897fb28fc622898ccceb1d6cea3fde5ea86b090c4de98"
+dependencies = [
+ "cfg-if",
+ "digest 0.11.3",
+]
+
+[[package]]
 name = "memchr"
 version = "2.8.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4786,9 +4820,11 @@ dependencies = [
  "aes-gcm",
  "cbc 0.2.1",
  "der 0.8.3",
+ "des",
  "pbkdf2",
  "rand_core 0.10.1",
  "scrypt",
+ "sha1",
  "sha2 0.11.2",
  "spki 0.8.1",
 ]
@@ -6215,6 +6251,7 @@ checksum = "0701b552e6bd8f13a6e07bde25307c32d7daad80a79b65832d110c0416e7b638"
 dependencies = [
  "bcrypt-pbkdf",
  "ctutils",
+ "dsa",
  "ed25519-dalek",
  "p256 0.14.0",
  "p384",
@@ -6222,6 +6259,7 @@ dependencies = [
  "rand_core 0.10.1",
  "rsa",
  "sec1 0.8.1",
+ "sha1",
  "sha2 0.11.2",
  "signature 3.0.0",
  "ssh-cipher",

@@ -295,8 +295,10 @@ VALUES, for add and edit (only those of the item's type apply):
       --company, --email, --phone, --address1..3, --city, --state,
       --postal-code, --country, --ssn-stdin, --passport-number-stdin,
       --license-number-stdin
-  ssh-key: --generate [--key-type ed25519|rsa-2048|rsa-3072|rsa-4096]
-      (prints the public key), or --private-key-stdin [--passphrase-stdin]
+  ssh-key: --generate [--key-type ed25519|ecdsa-256|ecdsa-384|ecdsa-521|
+      rsa-2048|rsa-3072|rsa-4096] (prints the public key), or
+      --private-key-stdin [--passphrase-stdin] (OpenSSH, PEM, PKCS#8 or
+      PuTTY; RSA, ECDSA, Ed25519 or DSA)
   add only: --organization O --collection C.. (with --collection alone the
       organisation is found from the collections)
 Each --…-stdin option takes the next line of standard input, in the order
@@ -982,6 +984,17 @@ mod tests {
         assert_eq!(identity.stdin, [StdinValue::Identity("ssn")]);
         let key = values("add Deploy --type ssh-key --generate --key-type rsa-4096");
         assert_eq!(key.key_type, Some(Algorithm::Rsa4096));
+        for (name, alg) in [
+            ("ecdsa", Algorithm::EcdsaP256),
+            ("ecdsa-256", Algorithm::EcdsaP256),
+            ("ecdsa-384", Algorithm::EcdsaP384),
+            ("ecdsa-521", Algorithm::EcdsaP521),
+        ] {
+            let key = values(&format!(
+                "add D --type ssh-key --generate --key-type {name}"
+            ));
+            assert_eq!(key.key_type, Some(alg), "{name}");
+        }
         let import = values("add Old --type ssh-key --private-key-stdin --passphrase-stdin");
         assert_eq!(import.stdin, [StdinValue::Passphrase]);
         assert_eq!(import.rest, Some(StdinRest::PrivateKey));

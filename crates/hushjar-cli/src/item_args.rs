@@ -263,12 +263,16 @@ pub fn parse_kind(name: &str) -> Result<ItemKind, Error> {
 fn parse_algorithm(name: &str) -> Result<Algorithm, Error> {
     Ok(match name {
         "ed25519" => Algorithm::Ed25519,
+        "ecdsa" | "ecdsa-256" | "ecdsa256" => Algorithm::EcdsaP256,
+        "ecdsa-384" | "ecdsa384" => Algorithm::EcdsaP384,
+        "ecdsa-521" | "ecdsa521" => Algorithm::EcdsaP521,
         "rsa-2048" | "rsa2048" => Algorithm::Rsa2048,
         "rsa-3072" | "rsa3072" | "rsa" => Algorithm::Rsa3072,
         "rsa-4096" | "rsa4096" => Algorithm::Rsa4096,
         other => {
             return Err(Error::msg(format!(
-                "unknown key type '{other}' (ed25519, rsa-2048, rsa-3072, rsa-4096)"
+                "unknown key type '{other}' (ed25519, ecdsa-256, ecdsa-384, ecdsa-521, rsa-2048, \
+                 rsa-3072, rsa-4096)"
             )));
         }
     })

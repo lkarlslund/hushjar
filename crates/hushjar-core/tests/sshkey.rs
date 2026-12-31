@@ -59,6 +59,15 @@ fn generated_ed25519_matches_ssh_keygen() {
 }
 
 #[test]
+fn generated_ecdsa_matches_ssh_keygen() {
+    if have("ssh-keygen", "-?") {
+        check_with_ssh_keygen("gen-ecdsa256", Algorithm::EcdsaP256);
+        check_with_ssh_keygen("gen-ecdsa384", Algorithm::EcdsaP384);
+        check_with_ssh_keygen("gen-ecdsa521", Algorithm::EcdsaP521);
+    }
+}
+
+#[test]
 fn generated_rsa_matches_ssh_keygen() {
     if have("ssh-keygen", "-?") {
         check_with_ssh_keygen("gen-rsa2048", Algorithm::Rsa2048);
@@ -118,7 +127,7 @@ fn imports_encrypted_ed25519() {
 }
 
 #[test]
-fn imports_rsa_and_plain_ed25519() {
+fn imports_openssh_rsa_ed25519_and_ecdsa() {
     if !have("ssh-keygen", "-?") {
         return;
     }
@@ -133,13 +142,50 @@ fn imports_rsa_and_plain_ed25519() {
     keygen_to_file(&ed, &["-t", "ed25519", "-N", "", "-C", "x"]);
     let key = sshkey::import(&std::fs::read_to_string(&ed).unwrap(), None).unwrap();
     assert_eq!(key.public_key, pub_without_comment(&ed));
-    // ECDSA is not supported.
     let ec = dir().join("imp-ec");
     keygen_to_file(&ec, &["-t", "ecdsa", "-N", "", "-C", ""]);
-    assert_eq!(
-        sshkey::import(&std::fs::read_to_string(&ec).unwrap(), None),
-        Err(SshKeyError::Unsupported)
-    );
+    let key = sshkey::import(&std::fs::read_to_string(&ec).unwrap(), None).unwrap();
+    assert_eq!(key.public_key, pub_without_comment(&ec));
+}
+
+/// What we store for each kind of fixture is an OpenSSH key that
+/// ssh-keygen reads as the same key. (OpenSSH 10 no longer reads DSA.)
+#[test]
+fn stored_fixture_keys_read_back_in_ssh_keygen() {
+    if !have("ssh-keygen", "-?") {
+        return;
+    }
+    let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/sshkey");
+    for (file, pass) in [
+        ("rsa-2048.pkcs1-aes256.pem", Some("fixture pass")),
+        ("rsa-8192.pkcs1.pem", None),
+        ("ec-256.sec1.pem", None),
+        ("ec8-521.pkcs8-enc.pem", Some("fixture pass")),
+        ("ecdsa-384.v3-argon2i.ppk", Some("fixture pass")),
+        ("ssh-key-crate/id_ed25519.ppk", None),
+        ("ssh-key-crate/id_rsa_3072_enc.ppk2", Some("123")),
+    ] {
+        let text = std::fs::read_to_string(data.join(file)).unwrap();
+        let text: Vec<&str> = text
+            .lines()
+            .map(|l| l.split(" privacy:allow").next().unwrap())
+            .collect();
+        let key = sshkey::import(&text.join("\n"), pass).unwrap();
+        let stored = write_private(
+            &format!("stored-{}", file.replace('/', "-")),
+            &key.private_key,
+        );
+        let public = run(Command::new("ssh-keygen").args(["-y", "-f"]).arg(&stored));
+        assert_eq!(public.trim(), key.public_key, "{file}");
+        let l = run(Command::new("ssh-keygen")
+            .args(["-l", "-E", "sha256", "-f"])
+            .arg(&stored));
+        assert_eq!(
+            l.split_whitespace().nth(1).unwrap(),
+            key.fingerprint,
+            "{file}"
+        );
+    }
 }
 
 #[test]
